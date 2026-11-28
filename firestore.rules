@@ -133,7 +133,7 @@ service cloud.firestore {
           && parentUserExists(userId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['blocks', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'year', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'year', 'label', 'note', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'year', 'label', 'note', 'blocks', 'updatedAt'])
           );
 

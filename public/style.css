@@ -27,9 +27,26 @@ main{max-width:760px;margin:0 auto;padding:20px 16px 80px}
 h1.title{font-size:26px;margin:2px 0 4px;line-height:1.35}
 .label{color:var(--accent);font-size:14px;margin-bottom:16px}
 .paper{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px 40px;min-height:300px}
-.toolbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px;padding-bottom:12px;border-bottom:1px dashed var(--line)}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px;padding-bottom:12px;border-bottom:1px dashed var(--line)}
 .toolbar button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 10px;font-size:13px}
 .toolbar button:hover{background:var(--accent-soft)}
+.toolbar button.tbold.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.tsep{width:1px;height:18px;background:var(--line);margin:0 2px}
+.colors{display:inline-flex;align-items:center;gap:4px}
+.toolbar button.cswatch{width:20px;height:20px;padding:0;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(43,36,32,.22);position:relative;flex:none}
+.toolbar button.cswatch:hover{transform:scale(1.12);background:inherit}
+.toolbar button.cswatch.on{box-shadow:0 0 0 2px var(--accent)}
+.cswatch[data-c=""]{background:#2b2420}
+.cswatch[data-c="#a8423a"]{background:#a8423a}
+.cswatch[data-c="#c2591b"]{background:#c2591b}
+.cswatch[data-c="#8a6d1b"]{background:#8a6d1b}
+.cswatch[data-c="#2d6a4f"]{background:#2d6a4f}
+.cswatch[data-c="#1e4f8a"]{background:#1e4f8a}
+.cswatch[data-c="#6b4c9a"]{background:#6b4c9a}
+.cswatch[data-c="#78716c"]{background:#78716c}
+.cpick{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--line);background:#fff;border-radius:6px;padding:2px 7px;font-size:12px;color:var(--sub);cursor:pointer}
+.cpick:hover{background:var(--accent-soft);color:var(--ink)}
+.cpick-in{width:16px;height:16px;padding:0;border:0;background:transparent;cursor:pointer}
 .status{font-size:12px;color:var(--sub);margin-left:auto;align-self:center}
 /* 블록 */
 .blk{display:flex;align-items:flex-start;gap:6px;min-height:28px}
@@ -42,6 +59,7 @@ h1.title{font-size:26px;margin:2px 0 4px;line-height:1.35}
 .blk textarea:focus{background:#fdf9f3}
 .blk.done textarea{text-decoration:line-through;color:var(--sub)}
 .blk.h1 textarea{font-size:22px;font-weight:700}.blk.h2 textarea{font-size:19px;font-weight:700}.blk.h3 textarea{font-size:16.5px;font-weight:700}
+.blk.bold textarea{font-weight:700}
 .kids{margin-left:26px}
 .hint{font-size:12px;color:var(--sub);margin-top:16px}
 /* 일기장 넘기기 */
@@ -79,7 +97,7 @@ main:has(.spread){max-width:1120px}
 .sb .g{flex:none;width:20px;text-align:center;color:var(--sub)}
 .sb .g.num{width:26px;text-align:right;padding-right:2px}
 .sb.todo.done span:last-child{text-decoration:line-through;color:var(--sub)}
-.sb.h1,.sb.h2,.sb.h3{font-weight:700}
+.sb.h1,.sb.h2,.sb.h3,.sb.bold,.sb.bold summary{font-weight:700}
 details.sb{display:block}details.sb summary{cursor:pointer;padding:2px 0}
 .skids{margin-left:22px}
 .rightpage .entry{margin-bottom:6px}
@@ -113,9 +131,15 @@ details.sb{display:block}details.sb summary{cursor:pointer;padding:2px 0}
 .writebtn:hover{filter:brightness(1.08)}
 .composer-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:16px}
 .cfield{display:flex;align-items:center;gap:10px;margin:8px 0}
-.cfield label{width:36px;font-size:13px;color:var(--sub);flex:none}
-.cfield input{flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;color:var(--ink)}
+.cfield label{width:54px;font-size:13px;color:var(--sub);flex:none}
+.cfield input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;color:var(--ink)}
 .cfield input:focus{outline:2px solid var(--accent-soft);border-color:var(--accent)}
+.crow{display:flex;align-items:center;gap:14px;margin:8px 0;flex-wrap:wrap}
+.crow .cfield{margin:0}
+.crow .cfield-date{flex:0 0 auto}
+.crow .cfield-date input{flex:none;width:155px}
+.crow .cfield-label{flex:1;min-width:180px}
+.crow .cfield-label label{width:auto;white-space:nowrap}
 #cTitle{font-size:18px;font-weight:600}
 .cactions{display:flex;gap:8px;margin-top:20px}
 /* 목록 항목: 수정 / 삭제 */

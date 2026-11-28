@@ -25,6 +25,8 @@ interface DiaryBlock {
   text: string;
   checked: boolean;
   open?: boolean;
+  color?: string;
+  bold?: boolean;
   children: DiaryBlock[];
 }
 
@@ -80,6 +82,12 @@ function sanitizeBlocks(list: unknown, depth = 0): DiaryBlock[] {
     };
     if (typeof b.open === 'boolean') {
       clean.open = b.open;
+    }
+    if (typeof b.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(b.color)) {
+      clean.color = b.color.toLowerCase();
+    }
+    if (b.bold === true) {
+      clean.bold = true;
     }
     return clean;
   });
@@ -352,12 +360,14 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (p === '/api/entries' && method === 'POST') {
     await ensureUserMeta(user.uid);
-    const body = JSON.parse(String(opts.body || '{}')) as { date?: string; title?: string; blocks?: unknown };
+    const body = JSON.parse(String(opts.body || '{}')) as { date?: string; title?: string; label?: string; note?: string; blocks?: unknown };
     const id = crypto.randomUUID();
     const date = sanitizeDate(body.date);
     const year = sanitizeYear(undefined, date);
     const created = Date.now();
     const title = String(body.title || '').slice(0, 200);
+    const label = String(body.label || '').slice(0, 100);
+    const note = String(body.note || '').slice(0, 200);
     const blocks = sanitizeBlocks(body.blocks);
     const entryPath = `users/${user.uid}/entries/${id}`;
     try {
@@ -365,8 +375,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
         uid: user.uid,
         title,
         date,
-        label: '',
-        note: '',
+        label,
+        note,
         year,
         created,
         blocks,
@@ -381,8 +391,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       uid: user.uid,
       title,
       date,
-      label: '',
-      note: '',
+      label,
+      note,
       year,
       created,
       blocks,
@@ -395,10 +405,12 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   const mm = p.match(/^\/api\/entries\/([0-9a-zA-Z_-]{1,128})\/meta$/);
   if (mm && method === 'PUT') {
     const entryId = mm[1];
-    const body = JSON.parse(String(opts.body || '{}')) as { title?: string; date?: string };
+    const body = JSON.parse(String(opts.body || '{}')) as { title?: string; date?: string; label?: string; note?: string };
     const entryPath = `users/${user.uid}/entries/${entryId}`;
     const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (body.title !== undefined) patch.title = String(body.title).slice(0, 200);
+    if (body.label !== undefined) patch.label = String(body.label).slice(0, 100);
+    if (body.note !== undefined) patch.note = String(body.note).slice(0, 200);
     if (body.date !== undefined) {
       const d = sanitizeDate(body.date);
       patch.date = d;
@@ -413,6 +425,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       const target = cachedEntries.find((x) => x.id === entryId);
       if (target) {
         if (typeof patch.title === 'string') target.title = patch.title;
+        if (typeof patch.label === 'string') target.label = patch.label;
+        if (typeof patch.note === 'string') target.note = patch.note;
         if (typeof patch.date === 'string') target.date = patch.date;
         if (typeof patch.year === 'number') target.year = patch.year;
       }

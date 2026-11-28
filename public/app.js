@@ -245,14 +245,112 @@ function staticBlocks(list) {
     n = b.type === 'ol' ? n + 1 : 0;
     const kids = b.children && b.children.length ? '<div class="skids">' + staticBlocks(b.children) + '</div>' : '';
     const t = esc(b.text);
-    if (b.type === 'toggle') h += '<details class="sb" open><summary>' + t + '</summary>' + kids + '</details>';
-    else if (b.type === 'todo') h += '<div class="sb todo' + (b.checked ? ' done' : '') + '"><span class="g">' + (b.checked ? '☑' : '☐') + '</span><span>' + t + '</span></div>' + kids;
-    else if (b.type === 'ul') h += '<div class="sb"><span class="g">•</span><span>' + t + '</span></div>' + kids;
-    else if (b.type === 'ol') h += '<div class="sb"><span class="g num">' + n + '.</span><span>' + t + '</span></div>' + kids;
-    else if (/^h[123]$/.test(b.type)) h += '<div class="sb ' + b.type + '"><span>' + t + '</span></div>' + kids;
-    else h += '<div class="sb"><span>' + (t || '&nbsp;') + '</span></div>' + kids;
+    const cs = b.color && /^#[0-9a-f]{6}$/i.test(b.color) ? ' style="color:' + esc(b.color) + '"' : '';
+    const bc = b.bold ? ' bold' : '';
+    if (b.type === 'toggle') h += '<details class="sb' + bc + '" open><summary' + cs + '>' + t + '</summary>' + kids + '</details>';
+    else if (b.type === 'todo') h += '<div class="sb todo' + (b.checked ? ' done' : '') + bc + '"><span class="g">' + (b.checked ? '☑' : '☐') + '</span><span' + cs + '>' + t + '</span></div>' + kids;
+    else if (b.type === 'ul') h += '<div class="sb' + bc + '"><span class="g">•</span><span' + cs + '>' + t + '</span></div>' + kids;
+    else if (b.type === 'ol') h += '<div class="sb' + bc + '"><span class="g num">' + n + '.</span><span' + cs + '>' + t + '</span></div>' + kids;
+    else if (/^h[123]$/.test(b.type)) h += '<div class="sb ' + b.type + bc + '"><span' + cs + '>' + t + '</span></div>' + kids;
+    else h += '<div class="sb' + bc + '"><span' + cs + '>' + (t || '&nbsp;') + '</span></div>' + kids;
   }
   return h;
+}
+const TEXT_COLORS = [
+  ['', '기본 색'],
+  ['#a8423a', '버건디'],
+  ['#c2591b', '주황'],
+  ['#8a6d1b', '황토'],
+  ['#2d6a4f', '초록'],
+  ['#1e4f8a', '파랑'],
+  ['#6b4c9a', '보라'],
+  ['#78716c', '회색'],
+];
+function toolbarHtml(withStatus) {
+  const swatches = TEXT_COLORS.map(([c, label]) => '<button type="button" class="cswatch' + (c === '' ? ' on' : '') + '" data-c="' + c + '" title="글자 색: ' + label + '" aria-label="글자 색: ' + label + '"></button>').join('');
+  return '<div class="toolbar">'
+    + '<button type="button" data-t="p">본문</button><button type="button" data-t="todo">☑ 체크박스</button><button type="button" data-t="toggle">▸ 토글</button><button type="button" data-t="ul">• 점 목록</button><button type="button" data-t="ol">1. 숫자 목록</button><button type="button" data-t="h2">제목</button>'
+    + '<span class="tsep" aria-hidden="true"></span>'
+    + '<button type="button" class="tbold" data-bold="1" title="글자 굵게 (Ctrl+B)" aria-label="글자 굵게" aria-pressed="false"><b>B</b> 굵게</button>'
+    + '<span class="tsep" aria-hidden="true"></span>'
+    + '<span class="colors">' + swatches + '<label class="cpick" title="원하는 글자 색 직접 선택">색상<input type="color" class="cpick-in" value="#2b2420" aria-label="직접 글자 색 선택"></label></span>'
+    + (withStatus ? '<span class="status" id="status"></span>' : '')
+    + '</div>';
+}
+function syncToolbarState() {
+  const b = focusPath ? getBlock(focusPath) : null;
+  const cur = (b && b.color && /^#[0-9a-f]{6}$/i.test(b.color)) ? b.color.toLowerCase() : '';
+  document.querySelectorAll('.toolbar .cswatch').forEach(btn => btn.classList.toggle('on', (btn.dataset.c || '') === cur));
+  const pick = document.querySelector('.toolbar .cpick-in');
+  if (pick) pick.value = cur || '#2b2420';
+  document.querySelectorAll('.toolbar .tbold').forEach(btn => {
+    const on = !!(b && b.bold);
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+function applyBlockColor(color, autoSave) {
+  const targetPath = focusPath || (blocks.length ? [0] : null);
+  if (!targetPath) return;
+  focusPath = targetPath;
+  const b = getBlock(targetPath);
+  if (!b) return;
+  b.color = color || undefined;
+  const ta = document.querySelector(`textarea[data-path="${targetPath.join('.')}"]`);
+  if (ta) ta.style.color = b.color || '';
+  syncToolbarState();
+  if (autoSave) changed();
+}
+function toggleBlockBold(autoSave) {
+  const targetPath = focusPath || (blocks.length ? [0] : null);
+  if (!targetPath) return;
+  focusPath = targetPath;
+  const b = getBlock(targetPath);
+  if (!b) return;
+  if (b.bold) delete b.bold; else b.bold = true;
+  const ta = document.querySelector(`textarea[data-path="${targetPath.join('.')}"]`);
+  if (ta) {
+    const row = ta.closest('.blk');
+    if (row) row.classList.toggle('bold', !!b.bold);
+    ta.style.height = 'auto';
+    ta.style.height = ta.scrollHeight + 'px';
+  }
+  syncToolbarState();
+  if (autoSave) changed();
+}
+function bindToolbar(tb, autoSave) {
+  if (!tb) return;
+  tb.addEventListener('mousedown', (ev) => {
+    const typeBtn = ev.target.closest('[data-t]');
+    if (typeBtn) {
+      ev.preventDefault();
+      const targetPath = focusPath || (blocks.length ? [0] : null);
+      if (!targetPath) return;
+      focusPath = targetPath;
+      const b = getBlock(targetPath);
+      const t = typeBtn.dataset.t;
+      b.type = t; if (t === 'toggle' && b.open === undefined) b.open = true;
+      if (autoSave) changed();
+      render(targetPath);
+      return;
+    }
+    const boldBtn = ev.target.closest('[data-bold]');
+    if (boldBtn) {
+      ev.preventDefault();
+      toggleBlockBold(autoSave);
+      return;
+    }
+    const colorBtn = ev.target.closest('[data-c]');
+    if (colorBtn) {
+      ev.preventDefault();
+      applyBlockColor(colorBtn.dataset.c || '', autoSave);
+    }
+  });
+  const pick = tb.querySelector('.cpick-in');
+  if (pick) {
+    pick.addEventListener('input', () => applyBlockColor(pick.value, autoSave));
+    pick.addEventListener('change', () => applyBlockColor(pick.value, autoSave));
+  }
 }
 async function fillLeftPage(turn) {
   const box = document.getElementById('leftpage');
@@ -270,16 +368,9 @@ async function fillLeftPage(turn) {
     curId = e.id; focusPath = null;
     blocks = data.blocks.length ? data.blocks : [mk()];
     box.innerHTML = '<div class="date">' + esc(fmtDate(e.date)) + '</div><h2 class="ltitle">' + esc(e.title || '(제목 없음)') + '</h2><div class="label">' + esc(e.label) + (e.note ? ' · ' + esc(e.note) : '') + '</div>'
-      + '<div class="toolbar"><button data-t="p">본문</button><button data-t="todo">☑ 체크박스</button><button data-t="toggle">▸ 토글</button><button data-t="ul">• 점 목록</button><button data-t="ol">1. 숫자 목록</button><button data-t="h2">제목</button><span class="status" id="status"></span></div>'
+      + toolbarHtml(true)
       + '<div id="editor"></div><div class="hint">Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>';
-    box.querySelector('.toolbar').addEventListener('mousedown', (ev) => {
-      const t = ev.target.dataset?.t; if (!t) return;
-      ev.preventDefault();
-      if (!focusPath) return;
-      const b = getBlock(focusPath);
-      b.type = t; if (t === 'toggle' && b.open === undefined) b.open = true;
-      changed(); render(focusPath);
-    });
+    bindToolbar(box.querySelector('.toolbar'), true);
     render();
   } catch (err) { box.innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; }
 }
@@ -319,37 +410,37 @@ async function mountComposer(box) {
     catch (err) { box.innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; return; }
   }
   box.innerHTML = '<div class="composer-head"><b>' + (ed ? '✏️ 일기 수정' : '✏️ 새 일기') + '</b><span class="status" id="status"></span></div>'
-    + '<div class="cfield"><label>일자</label><input type="date" id="cDate" value="' + esc(ed ? String(ed.date).slice(0, 10) : todayStr()) + '"></div>'
+    + '<div class="crow">'
+    + '<div class="cfield cfield-date"><label>일자</label><input type="date" id="cDate" value="' + esc(ed ? String(ed.date).slice(0, 10) : todayStr()) + '"></div>'
+    + '<div class="cfield cfield-label"><label>월·절기</label><input type="text" id="cLabel" placeholder="예: 키슬레브월 1일" maxlength="100" value="' + esc(ed ? (ed.label || '') : '') + '"></div>'
+    + '</div>'
     + '<div class="cfield"><label>제목</label><input type="text" id="cTitle" placeholder="제목을 입력하세요" maxlength="200" value="' + esc(ed ? ed.title : '') + '"></div>'
-    + '<div class="toolbar"><button data-t="p">본문</button><button data-t="todo">☑ 체크박스</button><button data-t="toggle">▸ 토글</button><button data-t="ul">• 점 목록</button><button data-t="ol">1. 숫자 목록</button><button data-t="h2">제목</button></div>'
+    + '<div class="cfield"><label>메모</label><input type="text" id="cNote" placeholder="선택 메모" maxlength="200" value="' + esc(ed ? (ed.note || '') : '') + '"></div>'
+    + toolbarHtml(false)
     + '<div id="editor"></div>'
     + '<div class="cactions"><button class="btn primary" id="cSave">저장</button><button class="btn" id="cCancel">취소</button></div>';
-  box.querySelector('.toolbar').addEventListener('mousedown', (ev) => {
-    const t = ev.target.dataset?.t; if (!t || !focusPath) return;
-    ev.preventDefault();
-    const b = getBlock(focusPath);
-    b.type = t; if (t === 'toggle' && b.open === undefined) b.open = true;
-    render(focusPath);
-  });
+  bindToolbar(box.querySelector('.toolbar'), false);
   render();
   document.getElementById('cTitle').focus();
   document.getElementById('cCancel').onclick = () => { composing = false; editId = null; renderList('current'); };
   document.getElementById('cSave').onclick = async () => {
     const date = document.getElementById('cDate').value || todayStr();
     const title = document.getElementById('cTitle').value.trim();
+    const label = document.getElementById('cLabel').value.trim();
+    const note = document.getElementById('cNote').value.trim();
     const body = blocks.filter(b => b.text || b.children.length);
-    if (!title && !body.length) { document.getElementById('status').textContent = '제목이나 내용을 입력해 주세요'; return; }
+    if (!title && !label && !body.length) { document.getElementById('status').textContent = '제목이나 내용을 입력해 주세요'; return; }
     try {
-      if (ed) { // 수정 저장: 제목·일자 + 본문
+      if (ed) { // 수정 저장: 일자·제목·월절기·메모 + 본문
         const hdr = { 'Content-Type': 'application/json' };
-        await api('/api/entries/' + ed.id + '/meta', { method: 'PUT', headers: hdr, body: JSON.stringify({ title, date }) });
+        await api('/api/entries/' + ed.id + '/meta', { method: 'PUT', headers: hdr, body: JSON.stringify({ title, date, label, note }) });
         await api('/api/entries/' + ed.id, { method: 'PUT', headers: hdr, body: JSON.stringify({ blocks: body }) });
-        ed.title = title; ed.date = date; ed.year = +date.slice(0, 4);
+        ed.title = title; ed.date = date; ed.label = label; ed.note = note; ed.year = +date.slice(0, 4);
         entries.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || 0) - (a.created || 0));
         composing = false; editId = null; spreadId = ed.id; curId = ed.id;
         return renderList('current');
       }
-      const entry = await api('/api/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date, title, blocks: body }) });
+      const entry = await api('/api/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date, title, label, note, blocks: body }) });
       entries.push(entry);
       entries.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || 0) - (a.created || 0));
       composing = false; spreadId = entry.id; curId = entry.id;
@@ -391,25 +482,13 @@ async function openEntry(id) {
     <h1 class="title">${esc(e.title || '(제목 없음)')}</h1>
     <div class="label">${esc(e.label)}${e.note ? ' · ' + esc(e.note) : ''}</div>
     <div class="paper">
-      <div class="toolbar">
-        <button data-t="p">본문</button><button data-t="todo">☑ 체크박스</button><button data-t="toggle">▸ 토글</button>
-        <button data-t="ul">• 점 목록</button><button data-t="ol">1. 숫자 목록</button>
-        <button data-t="h2">제목</button>
-        <span class="status" id="status"></span>
-      </div>
+      ${toolbarHtml(true)}
       <div id="editor"></div>
       <div class="hint">Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>
     </div></div>`;
   document.getElementById('goOlder').onclick = () => turnTo(older, 'prev');
   document.getElementById('goNewer').onclick = () => turnTo(newer, 'next');
-  document.querySelector('.toolbar').addEventListener('mousedown', (ev) => {
-    const t = ev.target.dataset?.t; if (!t) return;
-    ev.preventDefault();
-    if (!focusPath) return;
-    const b = getBlock(focusPath);
-    b.type = t; if (t === 'toggle' && b.open === undefined) b.open = true;
-    changed(); render(focusPath);
-  });
+  bindToolbar(document.querySelector('.toolbar'), true);
   render();
 }
 
@@ -418,6 +497,7 @@ function render(focus) {
   ed.innerHTML = '';
   ed.appendChild(renderList2(blocks, []));
   if (focus) focusAt(focus);
+  syncToolbarState();
 }
 function renderList2(list, base) {
   const wrap = document.createElement('div');
@@ -426,7 +506,7 @@ function renderList2(list, base) {
     const path = [...base, i];
     n = b.type === 'ol' ? n + 1 : 0;
     const row = document.createElement('div');
-    row.className = `blk ${b.type}${b.type === 'todo' && b.checked ? ' done' : ''}`;
+    row.className = `blk ${b.type}${b.type === 'todo' && b.checked ? ' done' : ''}${b.bold ? ' bold' : ''}`;
     const gut = document.createElement('div'); gut.className = 'gut';
     if (b.type === 'todo') {
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = b.checked;
@@ -440,11 +520,12 @@ function renderList2(list, base) {
     }
     const ta = document.createElement('textarea');
     ta.rows = 1; ta.value = b.text; ta.dataset.path = path.join('.');
+    if (b.color && /^#[0-9a-f]{6}$/i.test(b.color)) ta.style.color = b.color;
     ta.placeholder = i === 0 && !base.length && list.length === 1 ? '여기에 일기를 써 보세요…' : '';
     const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
     ta.addEventListener('input', () => handleInput(ta, path, fit));
     ta.addEventListener('keydown', (ev) => handleKey(ev, ta, path));
-    ta.addEventListener('focus', () => { focusPath = path; });
+    ta.addEventListener('focus', () => { focusPath = path; syncToolbarState(); });
     row.append(gut, ta);
     wrap.appendChild(row);
     new ResizeObserver(() => { if (ta.clientWidth) fit(); }).observe(ta); // 너비가 정해지면(레이아웃 후) 높이 재계산
@@ -474,6 +555,12 @@ function handleInput(ta, path, fit) {
 function handleKey(ev, ta, path) {
   const b = getBlock(path), list = getList(path), idx = path[path.length - 1];
   if (ev.isComposing) return; // 한글 조합 중에는 무시
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'b') {
+    ev.preventDefault();
+    focusPath = path;
+    toggleBlockBold(!composing);
+    return;
+  }
   if (ev.key === 'Enter' && !ev.shiftKey) {
     ev.preventDefault();
     if (!b.text && b.type !== 'p') { // 빈 줄에서 Enter → 목록 끝내기(본문으로)
@@ -482,6 +569,7 @@ function handleKey(ev, ta, path) {
     }
     const nt = ['todo', 'ul', 'ol'].includes(b.type) ? b.type : 'p';
     const nb = mk(nt);
+    if (b.color) nb.color = b.color;
     if (b.type === 'toggle' && b.open) { b.children.unshift(mk('p')); changed(); return render([...path, 0]); }
     list.splice(idx + 1, 0, nb); changed(); render([...path.slice(0, -1), idx + 1]);
   } else if (ev.key === 'Tab') {
