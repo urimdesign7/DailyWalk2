@@ -20,15 +20,15 @@ async function showLogin(setupKnown) {
   closeCalendarModal();
   document.body.classList.add('locked');
   entries = []; composing = false; editId = null;
-  let st = { setup: true };
-  try { st = await api('/api/auth'); } catch {}
+  let st = { setup: true, firebaseGoogle: true };
+  try { st = await api('/api/auth'); } catch (e) { st = { setup: true, firebaseGoogle: true, error: e?.message || '' }; }
   if (st.firebaseGoogle && !st.needsEncImport) {
     $app.innerHTML = `<div class="cover">
       <div class="cover-ribbon"></div><div class="cover-emblem">🕯️</div>
       <h1>신부의 일기</h1>
       <p class="cover-sub">Google 계정으로 로그인하면 클라우드 일기장이 열려요</p>
       <button class="cover-btn" id="googleSignInBtn" type="button">Google 계정으로 로그인</button>
-      <div class="cover-err" id="loginErr"></div>
+      <div class="cover-err" id="loginErr">${esc(st.error || '')}</div>
     </div>`;
     const gBtn = document.getElementById('googleSignInBtn');
     const errEl = document.getElementById('loginErr');
@@ -44,7 +44,9 @@ async function showLogin(setupKnown) {
       } catch (err) {
         gBtn.disabled = false;
         gBtn.textContent = 'Google 계정으로 로그인';
-        errEl.textContent = err.message;
+        let msg = err.message || '로그인에 실패했어요.';
+        try { const p = JSON.parse(msg); if (p && p.error) msg = p.error; } catch {}
+        errEl.textContent = msg;
       }
     };
     return;

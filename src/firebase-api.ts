@@ -67,6 +67,36 @@ const json = (o: unknown, status = 200) =>
   });
 
 let cachedAccessToken: string | null = null;
+function extractErrMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string' && parsed.error) return parsed.error;
+  } catch {
+    // not JSON
+  }
+  return raw || fallback;
+}
+function formatFirebaseAuthError(err: unknown, projectId: string, fallback: string): string {
+  const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const rawMsg = extractErrMessage(err, fallback);
+  if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+    return `현재 도메인(${location.hostname})이 인증 프로젝트(${projectId})의 승인된 도메인에 등록되지 않았어요. Firebase Console → Authentication → 설정 → 승인된 도메인에 "${location.hostname}"을 추가해 주세요.`;
+  }
+  if (code === 'auth/popup-blocked' || rawMsg.includes('auth/popup-blocked')) {
+    return '브라우저에서 Google 로그인 팝업이 차단되었어요. 팝업 차단을 허용한 뒤 다시 시도해 주세요.';
+  }
+  if (code === 'auth/popup-closed-by-user' || rawMsg.includes('auth/popup-closed-by-user')) {
+    return 'Google 로그인 팝업이 닫혔어요. 다시 눌러 로그인을 완료해 주세요.';
+  }
+  if (code === 'auth/cancelled-popup-request' || rawMsg.includes('auth/cancelled-popup-request')) {
+    return '이미 열린 로그인 팝업이 있거나 요청이 취소되었어요. 다시 시도해 주세요.';
+  }
+  if (code === 'auth/operation-not-allowed' || rawMsg.includes('auth/operation-not-allowed')) {
+    return `Firebase Console(${projectId})의 Authentication → Sign-in method에서 Google 로그인을 활성화해 주세요.`;
+  }
+  return rawMsg;
+}
 function getUserEmail(u: User | null | undefined): string {
   if (!u) return '';
   if (u.email) return u.email;
@@ -247,8 +277,17 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
     try {
       return json(await getAuthStatus());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '인증 상태 확인 실패';
-      return json({ setup: true, authed: false, firebaseGoogle: true, needsEncImport: false, error: msg }, 500);
+      const msg = extractErrMessage(err, '인증 상태 확인 실패');
+      const curEmail = getUserEmail(auth.currentUser);
+      return json({
+        setup: true,
+        authed: false,
+        firebaseGoogle: true,
+        needsEncImport: false,
+        email: curEmail,
+        allowed: curEmail,
+        error: msg,
+      });
     }
   }
 
@@ -259,7 +298,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       const st = await getAuthStatus();
       return json({ ok: true, needsEncImport: st.needsEncImport });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google 로그인에 실패했어요.';
+      const projectId = String(auth.app.options.projectId || 'infranics-200706-282501');
+      const msg = formatFirebaseAuthError(err, projectId, 'Google 로그인에 실패했어요.');
       return json({ error: msg }, 401);
     }
   }
@@ -399,17 +439,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       cachedAccessToken = credential.accessToken;
       return json({ ok: true, calendarEmail: resultEmail || diaryEmail });
     } catch (err) {
-      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
-      const rawMsg = err instanceof Error ? err.message : 'Google Calendar 연결에 실패했어요.';
       const projectId = String(calendarAuth.app.options.projectId || 'gen-lang-client-0762057165');
-      let msg = rawMsg;
-      if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
-        msg = `현재 도메인(${location.hostname})이 캘린더 인증 프로젝트(${projectId})의 승인된 도메인에 등록되지 않았어요. Firebase Console → Authentication → 설정 → 승인된 도메인에 "${location.hostname}"을 추가해 주세요.`;
-      } else if (code === 'auth/popup-blocked' || rawMsg.includes('auth/popup-blocked')) {
-        msg = '브라우저에서 로그인 팝업이 차단되었어요. 팝업 차단을 허용한 뒤 다시 시도해 주세요.';
-      } else if (code === 'auth/popup-closed-by-user' || rawMsg.includes('auth/popup-closed-by-user')) {
-        msg = 'Google 로그인 팝업이 닫혔어요. 다시 연결을 눌러 완료해 주세요.';
-      }
+      const msg = formatFirebaseAuthError(err, projectId, 'Google Calendar 연결에 실패했어요.');
       return json({ error: msg }, 400);
     }
   }
