@@ -190,6 +190,7 @@ body.modal-open{overflow:hidden}
 .cal-auth{text-align:center;padding:34px 16px}
 .cal-auth h3{margin:0 0 8px;font-size:19px}
 .cal-auth p{margin:0 0 18px;color:var(--sub);font-size:14px}
+.cal-auth p.cal-auth-acct{margin:-8px 0 18px;font-size:13px;color:var(--ink)}
 .cal-err{margin-top:12px;color:var(--accent);font-size:13px}
 .cal-day{margin-bottom:18px}
 .cal-day:last-child{margin-bottom:0}

@@ -67,6 +67,12 @@ const json = (o: unknown, status = 200) =>
   });
 
 let cachedAccessToken: string | null = null;
+function getUserEmail(u: User | null | undefined): string {
+  if (!u) return '';
+  if (u.email) return u.email;
+  const p = u.providerData?.find((item) => item?.email);
+  return p?.email || '';
+}
 let authReadyPromise: Promise<User | null> | null = null;
 function waitForInitialAuth(): Promise<User | null> {
   if (!authReadyPromise) {
@@ -346,17 +352,55 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   if (!user) return json({ error: '로그인이 필요해요.' }, 401);
 
   if (p === '/api/calendar/connect' && method === 'POST') {
+    const diaryEmail = getUserEmail(user);
+    let selectAccount = false;
     try {
+      const body = opts.body ? (JSON.parse(String(opts.body)) as { selectAccount?: boolean }) : {};
+      selectAccount = Boolean(body?.selectAccount);
+    } catch {
+      selectAccount = false;
+    }
+    try {
+      if (calendarAuth !== auth && calendarAuth.currentUser) {
+        const prevCalEmail = getUserEmail(calendarAuth.currentUser);
+        if (diaryEmail && prevCalEmail && prevCalEmail.toLowerCase() !== diaryEmail.toLowerCase()) {
+          await signOut(calendarAuth).catch(() => {});
+        }
+      }
+      const params: Record<string, string> = {
+        prompt: selectAccount ? 'select_account consent' : 'consent',
+      };
+      if (diaryEmail) {
+        params.login_hint = diaryEmail;
+      }
+      calendarProvider.setCustomParameters(params);
+
       const result = await signInWithPopup(calendarAuth, calendarProvider);
+      const resultEmail = getUserEmail(result.user);
+      if (diaryEmail && resultEmail && resultEmail.toLowerCase() !== diaryEmail.toLowerCase()) {
+        cachedAccessToken = null;
+        if (calendarAuth !== auth) {
+          await signOut(calendarAuth).catch(() => {});
+        }
+        return json(
+          {
+            mismatch: true,
+            expectedEmail: diaryEmail,
+            actualEmail: resultEmail,
+            error: `신부의 일기 계정(${diaryEmail})과 다른 계정(${resultEmail})이 선택되었어요. ${diaryEmail} 계정으로 다시 연결해 주세요.`,
+          },
+          409
+        );
+      }
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
-        return json({ error: 'Google Calendar 접근 토큰을 받지 못했어요.' }, 401);
+        return json({ error: 'Google Calendar 접근 토큰을 받지 못했어요.' }, 400);
       }
       cachedAccessToken = credential.accessToken;
-      return json({ ok: true });
+      return json({ ok: true, calendarEmail: resultEmail || diaryEmail });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Calendar 연결에 실패했어요.';
-      return json({ error: msg }, 401);
+      return json({ error: msg }, 400);
     }
   }
 
@@ -373,8 +417,22 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   };
 
   if (p === '/api/calendar/events' && method === 'GET') {
+    const diaryEmail = getUserEmail(user);
+    const calEmail = getUserEmail(calendarAuth.currentUser);
+    if (diaryEmail && calEmail && diaryEmail.toLowerCase() !== calEmail.toLowerCase()) {
+      cachedAccessToken = null;
+      if (calendarAuth !== auth) {
+        await signOut(calendarAuth).catch(() => {});
+      }
+      return json({
+        needsAuth: true,
+        diaryEmail,
+        events: [],
+        error: `신부의 일기 계정(${diaryEmail})과 동일한 계정으로 Google Calendar를 연결해 주세요.`,
+      });
+    }
     if (!cachedAccessToken) {
-      return json({ needsAuth: true, events: [] });
+      return json({ needsAuth: true, diaryEmail, events: [] });
     }
     const now = new Date();
     const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
@@ -459,7 +517,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
           endTime: allDay ? '' : toLocalTime(endRaw || startRaw),
         };
       });
-    return json({ needsAuth: false, calendarEmail: calendarAuth.currentUser?.email || '', events });
+    return json({ needsAuth: false, calendarEmail: calEmail || diaryEmail, diaryEmail, events });
   }
 
   const buildCalendarPayload = (raw: Record<string, unknown>) => {
@@ -748,7 +806,18 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
 export function initFirebaseDiaryApi() {
   onAuthStateChanged(auth, (user) => {
-    if (!user) cachedAccessToken = null;
+    if (!user) {
+      cachedAccessToken = null;
+      return;
+    }
+    if (calendarAuth !== auth && calendarAuth.currentUser) {
+      const diaryEmail = getUserEmail(user);
+      const calEmail = getUserEmail(calendarAuth.currentUser);
+      if (diaryEmail && calEmail && diaryEmail.toLowerCase() !== calEmail.toLowerCase()) {
+        cachedAccessToken = null;
+        void signOut(calendarAuth).catch(() => {});
+      }
+    }
   });
   if (calendarAuth !== auth) {
     onAuthStateChanged(calendarAuth, (user) => {

@@ -1117,15 +1117,18 @@ async function openCalendar(authNotice, toastMsg) {
       ? { needsAuth: true, error: authNotice, events: [] }
       : await api('/api/calendar/events?' + new URLSearchParams({ timeMin: start.toISOString(), timeMax: end.toISOString() }).toString());
     if (!document.getElementById('calModal')) return;
-    if (data.calendarEmail) {
+    const acctLabel = data.calendarEmail || data.diaryEmail || '';
+    if (acctLabel) {
       const acctEl = document.getElementById('calAcct');
-      if (acctEl) acctEl.textContent = ' · ' + data.calendarEmail;
+      if (acctEl) acctEl.textContent = ' · ' + acctLabel;
     }
     if (data.needsAuth) {
       addBtn.disabled = true;
+      let forceSelect = false;
       paper.innerHTML = `<div class="cal-auth">
         <h3>📅 Google Calendar 연결</h3>
         <p>${esc(data.error || 'Google Calendar 일정을 보거나 편집하려면 Google 계정 연결이 필요해요.')}</p>
+        ${data.diaryEmail ? `<p class="cal-auth-acct">신부의 일기 계정(<b>${esc(data.diaryEmail)}</b>)과 동일한 계정으로 연결됩니다.</p>` : ''}
         ${googleSignInButtonHtml('Sign in with Google')}
         <div class="cover-err cal-err" id="calErr"></div>
       </div>`;
@@ -1135,9 +1138,14 @@ async function openCalendar(authNotice, toastMsg) {
         btn.disabled = true;
         errEl.textContent = '';
         try {
-          await api('/api/calendar/connect', { method: 'POST' });
+          await api('/api/calendar/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ selectAccount: forceSelect }),
+          });
           openCalendar();
         } catch (err) {
+          forceSelect = true;
           btn.disabled = false;
           errEl.textContent = err.message;
         }

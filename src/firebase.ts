@@ -14,6 +14,7 @@ const dbId = (firestoreAppConfig as { firestoreDatabaseId?: string }).firestoreD
 export const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 const calendarApp = hasFirestoreId ? app : initializeApp(firebaseConfig, 'calendarOAuth');
 export const calendarAuth = hasFirestoreId ? auth : getAuth(calendarApp);
