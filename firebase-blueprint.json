@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "UserMeta": {
+      "title": "UserMeta",
+      "description": "Private user workspace metadata tracking encrypted diary migration state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the diary owner."
+        },
+        "migratedFromEnc": {
+          "type": "boolean",
+          "description": "Whether initial data.enc entries have been imported or skipped."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "migratedFromEnc", "createdAt", "updatedAt"]
+    },
+    "DiaryEntry": {
+      "title": "DiaryEntry",
+      "description": "A user's personal diary entry with date, title, metadata, and structured blocks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the entry owner."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Title of the diary entry."
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$",
+          "description": "ISO date string (YYYY-MM-DD) or empty string."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional entry label or category."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional short note."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Calendar year of the entry."
+        },
+        "created": {
+          "type": "integer",
+          "description": "Sort timestamp in epoch milliseconds."
+        },
+        "blocks": {
+          "type": "array",
+          "description": "Structured content blocks (paragraphs, headings, lists, todos, toggles)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "title", "date", "label", "note", "year", "created", "blocks", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserMeta" },
+      "description": "Stores user-level workspace state and migration flag."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/DiaryEntry" },
+      "description": "Stores private diary entries owned by userId."
+    }
+  }
+}

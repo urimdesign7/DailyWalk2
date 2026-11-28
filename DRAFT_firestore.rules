@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserMeta(data, userId) {
+      return data.keys().hasAll(['uid', 'migratedFromEnc', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'migratedFromEnc', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.migratedFromEnc is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiaryEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'date', 'label', 'note', 'year', 'created', 'blocks', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'title', 'date', 'label', 'note', 'year', 'created', 'blocks', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.title is string
+        && data.title.size() <= 200
+        && data.date is string
+        && data.date.size() <= 10
+        && data.date.matches('^(\\d{4}-\\d{2}-\\d{2})?$')
+        && data.label is string
+        && data.label.size() <= 100
+        && data.note is string
+        && data.note.size() <= 200
+        && data.year is int
+        && data.year >= 0
+        && data.year <= 2200
+        && data.created is int
+        && data.created >= 0
+        && data.blocks is list
+        && data.blocks.size() <= 500
+        && (data.blocks.size() == 0 || data.blocks[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // User Workspace Metadata
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserMeta(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserMeta(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['migratedFromEnc', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Private Diary Entries Subcollection
+      match /entries/{entryId} {
+        allow get: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && existing().uid == request.auth.uid
+          && parentUserExists(userId);
+
+        allow list: if isOwner(userId)
+          && existing().uid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidDiaryEntry(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidDiaryEntry(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().created == existing().created
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['blocks', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'year', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'year', 'label', 'note', 'blocks', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && existing().uid == request.auth.uid
+          && parentUserExists(userId);
+      }
+    }
+  }
+}

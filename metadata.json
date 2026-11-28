@@ -1,0 +1,6 @@
+{
+  "name": "신부의 일기",
+  "description": "GitHub 저장소(urimdesign7/DailyWalkWeb)에서 불러온 암호화된 정적 일기장 웹 앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
