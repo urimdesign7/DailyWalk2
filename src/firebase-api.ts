@@ -1,4 +1,5 @@
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signOut,
@@ -18,7 +19,15 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  calendarAuth,
+  calendarProvider,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
 
 interface DiaryBlock {
   type: string;
@@ -57,6 +66,7 @@ const json = (o: unknown, status = 200) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
+let cachedAccessToken: string | null = null;
 let authReadyPromise: Promise<User | null> | null = null;
 function waitForInitialAuth(): Promise<User | null> {
   if (!authReadyPromise) {
@@ -324,12 +334,259 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (p === '/api/auth/logout') {
     cachedEntries = null;
+    cachedAccessToken = null;
     await signOut(auth);
+    if (calendarAuth !== auth) {
+      await signOut(calendarAuth).catch(() => {});
+    }
     return json({ ok: true });
   }
 
   const user = auth.currentUser ?? (await waitForInitialAuth());
   if (!user) return json({ error: '로그인이 필요해요.' }, 401);
+
+  if (p === '/api/calendar/connect' && method === 'POST') {
+    try {
+      const result = await signInWithPopup(calendarAuth, calendarProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        return json({ error: 'Google Calendar 접근 토큰을 받지 못했어요.' }, 401);
+      }
+      cachedAccessToken = credential.accessToken;
+      return json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Calendar 연결에 실패했어요.';
+      return json({ error: msg }, 401);
+    }
+  }
+
+  const isScopeOrAuthError = (status: number, errJson: { error?: { message?: string; errors?: Array<{ reason?: string }> } }) => {
+    if (status === 401) return true;
+    if (status !== 403) return false;
+    const msg = String(errJson.error?.message || '').toLowerCase();
+    const reasons = (errJson.error?.errors || []).map((x) => String(x.reason || '').toLowerCase());
+    return (
+      msg.includes('insufficient') ||
+      msg.includes('scope') ||
+      reasons.some((r) => r.includes('insufficient') || r.includes('auth'))
+    );
+  };
+
+  if (p === '/api/calendar/events' && method === 'GET') {
+    if (!cachedAccessToken) {
+      return json({ needsAuth: true, events: [] });
+    }
+    const now = new Date();
+    const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+    const defaultEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString();
+    const timeMin = url.searchParams.get('timeMin') || defaultStart;
+    const timeMax = url.searchParams.get('timeMax') || defaultEnd;
+    const qs = new URLSearchParams({
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      maxResults: '150',
+      timeMin,
+      timeMax,
+    });
+    const res = await origFetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events?${qs.toString()}`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${cachedAccessToken}` },
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+      if (isScopeOrAuthError(res.status, errData)) {
+        cachedAccessToken = null;
+        return json({
+          needsAuth: true,
+          events: [],
+          error: 'Google Calendar 접근 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
+        });
+      }
+      return json(
+        { error: errData.error?.message || `Google 일정을 불러오지 못했어요. (HTTP ${res.status})` },
+        res.status
+      );
+    }
+    const addDaysIso = (isoDate: string, days: number) => {
+      const [y, m, d] = isoDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + days));
+      return dt.toISOString().slice(0, 10);
+    };
+    const toLocalDate = (iso: string) => {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso.slice(0, 10);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+    const toLocalTime = (iso: string) => {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '09:00';
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const data = (await res.json()) as { items?: Array<Record<string, unknown>> };
+    const items = Array.isArray(data.items) ? data.items : [];
+    const events = items
+      .filter((ev) => ev.status !== 'cancelled')
+      .map((ev) => {
+        const startObj = (ev.start && typeof ev.start === 'object' ? ev.start : {}) as {
+          date?: string;
+          dateTime?: string;
+        };
+        const endObj = (ev.end && typeof ev.end === 'object' ? ev.end : {}) as {
+          date?: string;
+          dateTime?: string;
+        };
+        const allDay = Boolean(startObj.date && !startObj.dateTime);
+        const startRaw = startObj.dateTime || startObj.date || '';
+        const endRaw = endObj.dateTime || endObj.date || '';
+        const date = allDay ? startRaw.slice(0, 10) : toLocalDate(startRaw);
+        const endDate = allDay
+          ? (() => {
+              const ed = endRaw.slice(0, 10);
+              return ed > date ? addDaysIso(ed, -1) : date;
+            })()
+          : toLocalDate(endRaw || startRaw);
+        return {
+          id: String(ev.id || ''),
+          summary: String(ev.summary || '(제목 없음)'),
+          description: String(ev.description || ''),
+          location: String(ev.location || ''),
+          start: startRaw,
+          end: endRaw,
+          allDay,
+          date,
+          endDate,
+          startTime: allDay ? '' : toLocalTime(startRaw),
+          endTime: allDay ? '' : toLocalTime(endRaw || startRaw),
+        };
+      });
+    return json({ needsAuth: false, calendarEmail: calendarAuth.currentUser?.email || '', events });
+  }
+
+  const buildCalendarPayload = (raw: Record<string, unknown>) => {
+    const summary = String(raw.summary || '').trim().slice(0, 200) || '(제목 없음)';
+    const description = String(raw.description || '').slice(0, 4000);
+    const location = String(raw.location || '').slice(0, 500);
+    const allDay = Boolean(raw.allDay);
+    const date = sanitizeDate(raw.date) || new Date().toISOString().slice(0, 10);
+    const endDateRaw = sanitizeDate(raw.endDate);
+    const endDate = endDateRaw && endDateRaw >= date ? endDateRaw : date;
+    const addDaysIso = (isoDate: string, days: number) => {
+      const [y, m, d] = isoDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + days));
+      return dt.toISOString().slice(0, 10);
+    };
+    const base: Record<string, unknown> = { summary };
+    if (description) base.description = description;
+    if (location) base.location = location;
+    if (allDay) {
+      return {
+        ...base,
+        start: { date },
+        end: { date: addDaysIso(endDate, 1) },
+      };
+    }
+    const startTime = /^\d{2}:\d{2}$/.test(String(raw.startTime || '')) ? String(raw.startTime) : '09:00';
+    const endTime = /^\d{2}:\d{2}$/.test(String(raw.endTime || '')) ? String(raw.endTime) : '10:00';
+    const startDt = new Date(`${date}T${startTime}:00`);
+    let endDt = new Date(`${endDate}T${endTime}:00`);
+    if (isNaN(endDt.getTime()) || endDt.getTime() <= startDt.getTime()) {
+      endDt = new Date(startDt.getTime() + 60 * 60 * 1000);
+    }
+    return {
+      ...base,
+      start: { dateTime: startDt.toISOString() },
+      end: { dateTime: endDt.toISOString() },
+    };
+  };
+
+  if (p === '/api/calendar/events' && method === 'POST') {
+    if (!cachedAccessToken) {
+      return json({ needsAuth: true, error: 'Google Calendar 연결이 필요해요.' });
+    }
+    const body = JSON.parse(String(opts.body || '{}')) as Record<string, unknown>;
+    const payload = buildCalendarPayload(body);
+    const res = await origFetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cachedAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+      if (isScopeOrAuthError(res.status, errData)) {
+        cachedAccessToken = null;
+        return json({
+          needsAuth: true,
+          error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
+        });
+      }
+      return json({ error: errData.error?.message || `일정을 추가하지 못했어요. (HTTP ${res.status})` }, res.status);
+    }
+    const created = await res.json().catch(() => ({}));
+    return json({ ok: true, event: created }, 201);
+  }
+
+  const calEvMatch = p.match(/^\/api\/calendar\/events\/([^/]+)$/);
+  if (calEvMatch && (method === 'PATCH' || method === 'PUT')) {
+    if (!cachedAccessToken) {
+      return json({ needsAuth: true, error: 'Google Calendar 연결이 필요해요.' });
+    }
+    const eventId = decodeURIComponent(calEvMatch[1]);
+    const body = JSON.parse(String(opts.body || '{}')) as Record<string, unknown>;
+    const payload = buildCalendarPayload(body);
+    const res = await origFetch(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${cachedAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+      if (isScopeOrAuthError(res.status, errData)) {
+        cachedAccessToken = null;
+        return json({
+          needsAuth: true,
+          error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
+        });
+      }
+      return json({ error: errData.error?.message || `일정을 수정하지 못했어요. (HTTP ${res.status})` }, res.status);
+    }
+    const updated = await res.json().catch(() => ({}));
+    return json({ ok: true, event: updated });
+  }
+
+  if (calEvMatch && method === 'DELETE') {
+    if (!cachedAccessToken) {
+      return json({ needsAuth: true, error: 'Google Calendar 연결이 필요해요.' });
+    }
+    const eventId = decodeURIComponent(calEvMatch[1]);
+    const res = await origFetch(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${cachedAccessToken}` },
+      }
+    );
+    if (!res.ok && res.status !== 204 && res.status !== 410) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+      if (isScopeOrAuthError(res.status, errData)) {
+        cachedAccessToken = null;
+        return json({
+          needsAuth: true,
+          error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
+        });
+      }
+      return json({ error: errData.error?.message || `일정을 삭제하지 못했어요. (HTTP ${res.status})` }, res.status);
+    }
+    return json({ ok: true });
+  }
 
   if (p === '/api/entries' && method === 'GET') {
     const path = `users/${user.uid}/entries`;
@@ -490,6 +747,14 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 }
 
 export function initFirebaseDiaryApi() {
+  onAuthStateChanged(auth, (user) => {
+    if (!user) cachedAccessToken = null;
+  });
+  if (calendarAuth !== auth) {
+    onAuthStateChanged(calendarAuth, (user) => {
+      if (!user) cachedAccessToken = null;
+    });
+  }
   window.__staticApi = handleApi;
   try {
     window.fetch = handleApi;

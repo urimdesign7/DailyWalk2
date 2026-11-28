@@ -2,11 +2,26 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import diaryConfig from '../firebase-diary-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const SCOPES = ['https://www.googleapis.com/auth/calendar.events'];
+
+const hasFirestoreId = 'firestoreDatabaseId' in firebaseConfig;
+const firestoreAppConfig = hasFirestoreId ? firebaseConfig : diaryConfig;
+
+const app = initializeApp(firestoreAppConfig);
+const dbId = (firestoreAppConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+export const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+const calendarApp = hasFirestoreId ? app : initializeApp(firebaseConfig, 'calendarOAuth');
+export const calendarAuth = hasFirestoreId ? auth : getAuth(calendarApp);
+export const calendarProvider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  calendarProvider.addScope(scope);
+}
+calendarProvider.setCustomParameters({ prompt: 'consent' });
 
 export enum OperationType {
   CREATE = 'create',

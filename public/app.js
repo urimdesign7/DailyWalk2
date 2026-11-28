@@ -17,6 +17,7 @@ const api = async (url, opts) => {
 };
 /* ---------- 로그인 ---------- */
 async function showLogin(setupKnown) {
+  closeCalendarModal();
   document.body.classList.add('locked');
   entries = []; composing = false; editId = null;
   let st = { setup: true };
@@ -379,15 +380,17 @@ async function fillLeftPage(turn) {
 let composing = false;
 const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 let editId = null; // 수정 중인 일기 id (null이면 새 글)
-function startCompose() {
+let composeDraft = null;
+function startCompose(draft) {
   flushSave();
   composing = true; editId = null;
+  composeDraft = draft && typeof draft === 'object' ? draft : null;
   if (location.hash !== '#/list') location.hash = '#/list'; // route()가 목록을 그리고 왼쪽에 글쓰기 폼을 붙인다
   else renderList();
 }
 function startEdit(id) { // 목록의 [수정]: 왼쪽에서 일자·제목·본문 수정
   flushSave();
-  composing = true; editId = id;
+  composing = true; editId = id; composeDraft = null;
   if (location.hash !== '#/list') location.hash = '#/list'; else renderList();
 }
 async function deleteEntry(id) {
@@ -405,16 +408,20 @@ async function mountComposer(box) {
   curId = null; focusPath = null; blocks = [mk()];
   const ed = editId && entries.find(x => x.id === editId);
   if (editId && !ed) { composing = false; editId = null; }
+  const draft = !ed ? composeDraft : null;
+  composeDraft = null;
   if (ed) {
     try { const data = await api('/api/entries/' + ed.id); blocks = data.blocks.length ? data.blocks : [mk()]; }
     catch (err) { box.innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; return; }
   }
+  const initDate = ed ? String(ed.date).slice(0, 10) : (draft?.date || todayStr());
+  const initTitle = ed ? ed.title : (draft?.title || '');
   box.innerHTML = '<div class="composer-head"><b>' + (ed ? '✏️ 일기 수정' : '✏️ 새 일기') + '</b><span class="status" id="status"></span></div>'
     + '<div class="crow">'
-    + '<div class="cfield cfield-date"><label>일자</label><input type="date" id="cDate" value="' + esc(ed ? String(ed.date).slice(0, 10) : todayStr()) + '"></div>'
+    + '<div class="cfield cfield-date"><label>일자</label><input type="date" id="cDate" value="' + esc(initDate) + '"></div>'
     + '<div class="cfield cfield-label"><label>월·절기</label><input type="text" id="cLabel" placeholder="예: 키슬레브월 1일" maxlength="100" value="' + esc(ed ? (ed.label || '') : '') + '"></div>'
     + '</div>'
-    + '<div class="cfield"><label>제목</label><input type="text" id="cTitle" placeholder="제목을 입력하세요" maxlength="200" value="' + esc(ed ? ed.title : '') + '"></div>'
+    + '<div class="cfield"><label>제목</label><input type="text" id="cTitle" placeholder="제목을 입력하세요" maxlength="200" value="' + esc(initTitle) + '"></div>'
     + '<div class="cfield"><label>메모</label><input type="text" id="cNote" placeholder="선택 메모" maxlength="200" value="' + esc(ed ? (ed.note || '') : '') + '"></div>'
     + toolbarHtml(false)
     + '<div id="editor"></div>'
@@ -657,19 +664,513 @@ document.addEventListener('touchend', (ev) => {
   if (dx < 0) turnTo(entries[i - 1], 'next'); else turnTo(entries[i + 1], 'prev');
 });
 
+/* ---------- Google 일정 ---------- */
+let calYear = new Date().getFullYear(), calMonth = new Date().getMonth();
+let calViewMode = (() => { try { return localStorage.getItem('calViewMode') === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } })();
+let calSelectedDate = '';
+function fmtCalTime(ev) {
+  if (ev.allDay) return '종일';
+  const fmt = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  };
+  const s = fmt(ev.start), e = fmt(ev.end);
+  return s && e && s !== e ? s + ' – ' + e : (s || '');
+}
+function googleSignInButtonHtml(text) {
+  return `<button class="gsi-material-button" id="calConnectBtn" type="button">
+    <div class="gsi-material-button-state"></div>
+    <div class="gsi-material-button-content-wrapper">
+      <div class="gsi-material-button-icon">
+        <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style="display:block;">
+          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+          <path fill="none" d="M0 0h48v48H0z"></path>
+        </svg>
+      </div>
+      <span class="gsi-material-button-contents">${esc(text)}</span>
+      <span style="display:none;">${esc(text)}</span>
+    </div>
+  </button>`;
+}
+let calEventsCache = [];
+function closeCalendarModal() {
+  const modal = document.getElementById('calModal');
+  if (modal) modal.remove();
+  document.body.classList.remove('modal-open');
+}
+function showCalendarConfirm({ title, message, confirmLabel, danger }) {
+  return new Promise((resolve) => {
+    const modal = document.querySelector('#calModal .cal-modal');
+    if (!modal) return resolve(false);
+    const prev = modal.querySelector('.cal-confirm-overlay');
+    if (prev) prev.remove();
+    const ov = document.createElement('div');
+    ov.className = 'cal-confirm-overlay';
+    ov.innerHTML = `<div class="cal-confirm-box" role="alertdialog" aria-modal="true" aria-label="${esc(title)}">
+      <h4>${esc(title)}</h4>
+      <p>${esc(message)}</p>
+      <div class="cal-confirm-acts">
+        <button type="button" class="btn" data-ans="no">취소</button>
+        <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-ans="yes">${esc(confirmLabel)}</button>
+      </div>
+    </div>`;
+    const finish = (val) => { ov.remove(); resolve(val); };
+    ov.querySelector('[data-ans="no"]').onclick = () => finish(false);
+    ov.querySelector('[data-ans="yes"]').onclick = () => finish(true);
+    ov.onclick = (e) => { if (e.target === ov) finish(false); };
+    modal.appendChild(ov);
+    ov.querySelector('[data-ans="yes"]').focus();
+  });
+}
+function openCalendarEventForm(ev) {
+  const paper = document.querySelector('#calModal .cal-paper');
+  if (!paper) return;
+  const isEdit = Boolean(ev && ev.id);
+  const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-`;
+  const fallbackDate = (calSelectedDate && calSelectedDate.startsWith(monthPrefix))
+    ? calSelectedDate
+    : `${monthPrefix}${String(calYear === new Date().getFullYear() && calMonth === new Date().getMonth() ? new Date().getDate() : 1).padStart(2, '0')}`;
+  const initDate = (ev && ev.date) || fallbackDate;
+  const initEndDate = (ev && ev.endDate) || initDate;
+  const initAllDay = Boolean(ev && ev.allDay);
+  const initStartTime = (ev && ev.startTime) || '09:00';
+  const initEndTime = (ev && ev.endTime) || '10:00';
+  paper.innerHTML = `<form class="cal-form" id="calEvForm">
+    <div class="cal-form-head">
+      <b>${isEdit ? '✏️ Google 일정 수정' : '📅 새 Google 일정'}</b>
+      <span class="status" id="calFormStatus"></span>
+    </div>
+    <div class="cfield"><label>제목</label><input type="text" id="calEvTitle" maxlength="200" required placeholder="일정 제목을 입력하세요" value="${esc(ev ? ev.summary : '')}"></div>
+    <div class="cfield cal-check-row"><label>종일</label><label class="cal-check"><input type="checkbox" id="calEvAllDay"${initAllDay ? ' checked' : ''}><span>하루 종일 일정</span></label></div>
+    <div class="crow">
+      <div class="cfield cfield-date"><label>시작</label><input type="date" id="calEvDate" required value="${esc(initDate)}"></div>
+      <div class="cfield cal-time-wrap"><input type="time" id="calEvStartTime" value="${esc(initStartTime)}"></div>
+    </div>
+    <div class="crow">
+      <div class="cfield cfield-date"><label>종료</label><input type="date" id="calEvEndDate" required value="${esc(initEndDate)}"></div>
+      <div class="cfield cal-time-wrap"><input type="time" id="calEvEndTime" value="${esc(initEndTime)}"></div>
+    </div>
+    <div class="cfield"><label>장소</label><input type="text" id="calEvLoc" maxlength="500" placeholder="장소 (선택)" value="${esc(ev ? (ev.location || '') : '')}"></div>
+    <div class="cfield cal-desc-row"><label>설명</label><textarea id="calEvDesc" rows="3" maxlength="4000" placeholder="일정 설명 (선택)">${esc(ev ? (ev.description || '') : '')}</textarea></div>
+    <div class="cal-form-acts">
+      <button type="submit" class="btn primary" id="calEvSave">${isEdit ? '수정 저장' : '일정 추가'}</button>
+      ${isEdit ? '<button type="button" class="btn danger" id="calEvDelete">삭제</button>' : ''}
+      <button type="button" class="btn" id="calEvCancel">목록으로</button>
+    </div>
+    <div class="cal-form-err" id="calFormErr"></div>
+  </form>`;
+
+  const allDayCb = document.getElementById('calEvAllDay');
+  const startDateIn = document.getElementById('calEvDate');
+  const endDateIn = document.getElementById('calEvEndDate');
+  const syncTimes = () => {
+    paper.querySelectorAll('.cal-time-wrap').forEach(el => { el.style.display = allDayCb.checked ? 'none' : 'flex'; });
+  };
+  syncTimes();
+  allDayCb.onchange = syncTimes;
+  startDateIn.onchange = () => {
+    if (startDateIn.value && (!endDateIn.value || endDateIn.value < startDateIn.value)) {
+      endDateIn.value = startDateIn.value;
+    }
+  };
+  document.getElementById('calEvTitle').focus();
+  document.getElementById('calEvCancel').onclick = () => openCalendar();
+
+  const statusEl = document.getElementById('calFormStatus');
+  const errBox = document.getElementById('calFormErr');
+  if (isEdit) {
+    document.getElementById('calEvDelete').onclick = async () => {
+      const timeDesc = ev.allDay ? `${ev.date} (종일)` : `${ev.date} ${fmtCalTime(ev)}`;
+      const ok = await showCalendarConfirm({
+        title: 'Google 일정 삭제 확인',
+        message: `"${ev.summary}" (${timeDesc}) 일정을 Google Calendar에서 삭제할까요? 삭제 후에는 되돌릴 수 없습니다.`,
+        confirmLabel: '삭제',
+        danger: true,
+      });
+      if (!ok) return;
+      statusEl.textContent = '삭제 중…';
+      errBox.textContent = '';
+      try {
+        const res = await api('/api/calendar/events/' + encodeURIComponent(ev.id), { method: 'DELETE' });
+        if (res.needsAuth) return openCalendar(res.error);
+        openCalendar(undefined, '일정이 Google Calendar에서 삭제되었어요.');
+      } catch (err) {
+        statusEl.textContent = '';
+        errBox.textContent = err.message;
+      }
+    };
+  }
+
+  document.getElementById('calEvForm').onsubmit = async (e) => {
+    e.preventDefault();
+    errBox.textContent = '';
+    const summary = document.getElementById('calEvTitle').value.trim();
+    const date = startDateIn.value;
+    const endDate = endDateIn.value || date;
+    const allDay = allDayCb.checked;
+    const startTime = document.getElementById('calEvStartTime').value || '09:00';
+    const endTime = document.getElementById('calEvEndTime').value || '10:00';
+    const locationVal = document.getElementById('calEvLoc').value.trim();
+    const description = document.getElementById('calEvDesc').value.trim();
+    if (!summary) { errBox.textContent = '일정 제목을 입력해 주세요.'; return; }
+
+    if (isEdit) {
+      const timeDesc = allDay ? `${date}${endDate !== date ? ' ~ ' + endDate : ''} (종일)` : `${date} ${startTime} ~ ${endTime}`;
+      const ok = await showCalendarConfirm({
+        title: 'Google 일정 수정 확인',
+        message: `"${summary}" (${timeDesc}) 내용으로 Google Calendar 일정을 수정할까요?`,
+        confirmLabel: '수정 저장',
+        danger: false,
+      });
+      if (!ok) return;
+    }
+
+    const saveBtn = document.getElementById('calEvSave');
+    saveBtn.disabled = true;
+    statusEl.textContent = '저장 중…';
+    try {
+      const endpoint = isEdit ? '/api/calendar/events/' + encodeURIComponent(ev.id) : '/api/calendar/events';
+      const method = isEdit ? 'PATCH' : 'POST';
+      const res = await api(endpoint, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ summary, date, endDate, allDay, startTime, endTime, location: locationVal, description }),
+      });
+      if (res.needsAuth) return openCalendar(res.error);
+      const [sy, sm] = String(date || '').split('-').map(Number);
+      if (sy && sm) { calYear = sy; calMonth = sm - 1; calSelectedDate = date; }
+      openCalendar(undefined, isEdit ? '일정이 Google Calendar에 수정 반영되었어요.' : '새 일정이 Google Calendar에 추가되었어요.');
+    } catch (err) {
+      saveBtn.disabled = false;
+      statusEl.textContent = '';
+      errBox.textContent = err.message;
+    }
+  };
+}
+function calEvCardHtml(ev, idx) {
+  const desc = ev.description ? ev.description.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  return `<div class="cal-ev">
+    <div class="cal-ev-time">${esc(fmtCalTime(ev))}</div>
+    <div class="cal-ev-body">
+      <div class="cal-ev-title">${esc(ev.summary)}</div>
+      ${ev.location ? `<div class="cal-ev-meta">📍 ${esc(ev.location)}</div>` : ''}
+      ${desc ? `<div class="cal-ev-desc">${esc(desc)}</div>` : ''}
+    </div>
+    <div class="cal-ev-acts">
+      <button type="button" class="btn cal-write" data-idx="${idx}">✏️ 일기</button>
+      <button type="button" class="btn cal-edit" data-idx="${idx}">수정</button>
+      <button type="button" class="btn danger cal-del" data-idx="${idx}">삭제</button>
+    </div>
+  </div>`;
+}
+function bindCalendarEventActions(container, paper) {
+  container.querySelectorAll('.cal-write').forEach(b => b.onclick = () => {
+    const ev = calEventsCache[+b.dataset.idx];
+    if (!ev) return;
+    closeCalendarModal();
+    startCompose({ date: ev.date || todayStr(), title: ev.summary || '' });
+  });
+  container.querySelectorAll('.cal-edit').forEach(b => b.onclick = () => {
+    const ev = calEventsCache[+b.dataset.idx];
+    if (ev) openCalendarEventForm(ev);
+  });
+  container.querySelectorAll('.cal-del').forEach(b => b.onclick = async () => {
+    const ev = calEventsCache[+b.dataset.idx];
+    if (!ev) return;
+    const timeDesc = ev.allDay ? `${ev.date} (종일)` : `${ev.date} ${fmtCalTime(ev)}`;
+    const ok = await showCalendarConfirm({
+      title: 'Google 일정 삭제 확인',
+      message: `"${ev.summary}" (${timeDesc}) 일정을 Google Calendar에서 삭제할까요? 삭제 후에는 되돌릴 수 없습니다.`,
+      confirmLabel: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api('/api/calendar/events/' + encodeURIComponent(ev.id), { method: 'DELETE' });
+      if (res.needsAuth) return openCalendar(res.error);
+      openCalendar(undefined, '일정이 Google Calendar에서 삭제되었어요.');
+    } catch (err) {
+      paper.insertAdjacentHTML('afterbegin', `<div class="msg err">${esc(err.message)}</div>`);
+    }
+  });
+}
+function buildMonthDayMap(list, year, month) {
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const mStart = `${year}-${String(month + 1).padStart(2, '0')}-01`;
+  const mEnd = `${year}-${String(month + 1).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+  const map = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const ev = list[i];
+    const s = ev.date || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) continue;
+    const e = ev.endDate && /^\d{4}-\d{2}-\d{2}$/.test(ev.endDate) && ev.endDate >= s ? ev.endDate : s;
+    const from = s < mStart ? mStart : s;
+    const to = e > mEnd ? mEnd : e;
+    if (from > to) continue;
+    const cur = new Date(from + 'T00:00:00Z');
+    const endDt = new Date(to + 'T00:00:00Z');
+    let guard = 0;
+    while (cur <= endDt && guard++ < 32) {
+      const k = cur.toISOString().slice(0, 10);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push({ ev, idx: i });
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+  }
+  return map;
+}
+function renderCalendarBody(paper, monthLabel, toastMsg) {
+  const modalBox = document.querySelector('#calModal .cal-modal');
+  if (modalBox) modalBox.classList.toggle('is-grid', calViewMode === 'grid');
+  document.querySelectorAll('#calModal [data-view]').forEach(btn => {
+    const active = btn.dataset.view === calViewMode;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const list = calEventsCache;
+  const noticeHtml = toastMsg ? `<div class="cal-toast">${esc(toastMsg)}</div>` : '';
+
+  if (calViewMode === 'list') {
+    if (!list.length) {
+      paper.innerHTML = `${noticeHtml}<div class="msg">${monthLabel}에 등록된 Google 일정이 없어요.</div>`;
+      return;
+    }
+    const byDate = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const ev = list[i];
+      const k = ev.date || '날짜 없음';
+      if (!byDate.has(k)) byDate.set(k, []);
+      byDate.get(k).push({ ev, idx: i });
+    }
+    let html = noticeHtml;
+    for (const [dKey, items] of byDate.entries()) {
+      const dObj = new Date(dKey + 'T00:00:00');
+      const dTitle = isNaN(dObj) ? dKey : `${dObj.getMonth() + 1}월 ${dObj.getDate()}일 (${'일월화수목금토'[dObj.getDay()]})`;
+      html += `<div class="cal-day"><div class="cal-day-hd">${esc(dTitle)}</div>`;
+      for (const { ev, idx } of items) html += calEvCardHtml(ev, idx);
+      html += '</div>';
+    }
+    paper.innerHTML = html;
+    bindCalendarEventActions(paper, paper);
+    return;
+  }
+
+  // 달력 그리드 보기
+  const dayMap = buildMonthDayMap(list, calYear, calMonth);
+  const today = todayStr();
+  const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-`;
+  if (!calSelectedDate || !calSelectedDate.startsWith(monthPrefix)) {
+    if (today.startsWith(monthPrefix)) calSelectedDate = today;
+    else {
+      const firstWithEv = [...dayMap.keys()].sort()[0];
+      calSelectedDate = firstWithEv || `${monthPrefix}01`;
+    }
+  }
+
+  const firstOfMonth = new Date(calYear, calMonth, 1);
+  const startDow = firstOfMonth.getDay();
+  const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
+
+  const fmtCellStr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  let gridHtml = noticeHtml + '<div class="cal-grid">';
+  for (let w = 0; w < 7; w++) {
+    const cls = w === 0 ? ' sun' : (w === 6 ? ' sat' : '');
+    gridHtml += `<div class="cal-wd${cls}">${'일월화수목금토'[w]}</div>`;
+  }
+  for (let c = 0; c < totalCells; c++) {
+    const cellDate = new Date(calYear, calMonth, 1 - startDow + c);
+    const dateStr = fmtCellStr(cellDate);
+    const inMonth = cellDate.getMonth() === calMonth;
+    const dow = cellDate.getDay();
+    const dayItems = inMonth ? (dayMap.get(dateStr) || []) : [];
+    const cls = [
+      'cal-cell',
+      inMonth ? '' : 'muted',
+      dateStr === today ? 'today' : '',
+      inMonth && dateStr === calSelectedDate ? 'sel' : '',
+      dow === 0 ? 'sun' : (dow === 6 ? 'sat' : ''),
+    ].filter(Boolean).join(' ');
+
+    const chips = dayItems.slice(0, 3).map(({ ev, idx }) =>
+      `<button type="button" class="cal-chip${ev.allDay ? ' allday' : ''}" data-chip-date="${esc(dateStr)}" data-idx="${idx}" title="${esc(ev.summary)}">${ev.allDay ? '' : `<span class="cal-chip-t">${esc(ev.startTime || '')}</span> `}${esc(ev.summary)}</button>`
+    ).join('');
+    const more = dayItems.length > 3 ? `<div class="cal-more">+${dayItems.length - 3}개 더</div>` : '';
+
+    gridHtml += `<div class="${cls}" data-cell-date="${inMonth ? esc(dateStr) : ''}">
+      <div class="cal-cell-top">
+        <span class="cal-cell-num">${cellDate.getDate()}</span>
+        ${inMonth ? `<button type="button" class="cal-cell-add" data-add-date="${esc(dateStr)}" title="${esc(dateStr)} 일정 추가" aria-label="${esc(dateStr)} 일정 추가">+</button>` : ''}
+      </div>
+      <div class="cal-chips">${chips}${more}</div>
+    </div>`;
+  }
+  gridHtml += '</div>';
+
+  const selObj = new Date(calSelectedDate + 'T00:00:00');
+  const selTitle = isNaN(selObj) ? calSelectedDate : `${selObj.getFullYear()}년 ${selObj.getMonth() + 1}월 ${selObj.getDate()}일 (${'일월화수목금토'[selObj.getDay()]})`;
+  const selItems = dayMap.get(calSelectedDate) || [];
+  gridHtml += `<div class="cal-detail" id="calDayDetail">
+    <div class="cal-detail-hd">
+      <b>${esc(selTitle)}</b>
+      <button type="button" class="btn primary cal-detail-add" data-date="${esc(calSelectedDate)}">+ 이 날에 일정 추가</button>
+    </div>
+    ${selItems.length ? selItems.map(({ ev, idx }) => calEvCardHtml(ev, idx)).join('') : '<div class="cal-detail-empty">선택한 날짜에 등록된 일정이 없어요.</div>'}
+  </div>`;
+
+  paper.innerHTML = gridHtml;
+  bindCalendarEventActions(paper, paper);
+
+  paper.querySelectorAll('.cal-cell-add').forEach(btn => btn.onclick = (e) => {
+    e.stopPropagation();
+    const d = btn.dataset.addDate;
+    if (d) { calSelectedDate = d; openCalendarEventForm({ date: d, endDate: d }); }
+  });
+  paper.querySelectorAll('.cal-detail-add').forEach(btn => btn.onclick = () => {
+    const d = btn.dataset.date || calSelectedDate;
+    openCalendarEventForm({ date: d, endDate: d });
+  });
+  paper.querySelectorAll('.cal-chip').forEach(chip => chip.onclick = (e) => {
+    e.stopPropagation();
+    const d = chip.dataset.chipDate;
+    if (d && d !== calSelectedDate) {
+      calSelectedDate = d;
+      renderCalendarBody(paper, monthLabel);
+      const det = document.getElementById('calDayDetail');
+      if (det) det.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    const ev = calEventsCache[+chip.dataset.idx];
+    if (ev) openCalendarEventForm(ev);
+  });
+  paper.querySelectorAll('.cal-cell[data-cell-date]').forEach(cell => cell.onclick = () => {
+    const d = cell.dataset.cellDate;
+    if (!d) return;
+    calSelectedDate = d;
+    renderCalendarBody(paper, monthLabel);
+  });
+}
+async function openCalendar(authNotice, toastMsg) {
+  let backdrop = document.getElementById('calModal');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'calModal';
+    backdrop.className = 'cal-modal-backdrop';
+    backdrop.onclick = (ev) => { if (ev.target === backdrop) closeCalendarModal(); };
+    document.body.appendChild(backdrop);
+  }
+  document.body.classList.add('modal-open');
+  const start = new Date(calYear, calMonth, 1);
+  const end = new Date(calYear, calMonth + 1, 1);
+  const monthLabel = `${calYear}년 ${calMonth + 1}월`;
+  backdrop.innerHTML = `<div class="cal-modal${calViewMode === 'grid' ? ' is-grid' : ''}" role="dialog" aria-modal="true" aria-label="Google 일정">
+    <div class="cal-modal-head">
+      <div><b>📅 Google 일정</b><span class="cal-acct" id="calAcct"></span></div>
+      <button class="btn cal-close" id="calClose" type="button" aria-label="닫기">✕ 닫기</button>
+    </div>
+    <div class="cal-bar">
+      <div class="cal-nav">
+        <button class="btn" id="calPrev" type="button">◀ 이전 달</button>
+        <b class="cal-month">${monthLabel}</b>
+        <button class="btn" id="calNext" type="button">다음 달 ▶</button>
+        <button class="btn" id="calToday" type="button">이번 달</button>
+      </div>
+      <div class="cal-tools">
+        <div class="cal-view-seg" role="tablist" aria-label="보기 방식">
+          <button class="btn${calViewMode === 'list' ? ' on' : ''}" type="button" data-view="list" role="tab" aria-selected="${calViewMode === 'list'}">목록</button>
+          <button class="btn${calViewMode === 'grid' ? ' on' : ''}" type="button" data-view="grid" role="tab" aria-selected="${calViewMode === 'grid'}">달력</button>
+        </div>
+        <button class="btn primary" id="calAddBtn" type="button">+ 새 일정</button>
+        <button class="btn" id="calRefresh" type="button">↻ 새로고침</button>
+      </div>
+    </div>
+    <div class="cal-paper"><div class="msg">Google 일정을 불러오는 중…</div></div>
+  </div>`;
+
+  const shiftMonth = (delta) => {
+    const d = new Date(calYear, calMonth + delta, 1);
+    calYear = d.getFullYear(); calMonth = d.getMonth();
+    openCalendar();
+  };
+  document.getElementById('calClose').onclick = closeCalendarModal;
+  document.getElementById('calPrev').onclick = () => shiftMonth(-1);
+  document.getElementById('calNext').onclick = () => shiftMonth(1);
+  document.getElementById('calToday').onclick = () => { const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSelectedDate = todayStr(); openCalendar(); };
+  document.getElementById('calRefresh').onclick = () => openCalendar();
+  const addBtn = document.getElementById('calAddBtn');
+  addBtn.onclick = () => openCalendarEventForm(null);
+
+  const paper = backdrop.querySelector('.cal-paper');
+  backdrop.querySelectorAll('[data-view]').forEach(btn => btn.onclick = () => {
+    const next = btn.dataset.view === 'list' ? 'list' : 'grid';
+    calViewMode = next;
+    try { localStorage.setItem('calViewMode', next); } catch {}
+    if (!addBtn.disabled) renderCalendarBody(paper, monthLabel);
+  });
+
+  try {
+    const data = authNotice
+      ? { needsAuth: true, error: authNotice, events: [] }
+      : await api('/api/calendar/events?' + new URLSearchParams({ timeMin: start.toISOString(), timeMax: end.toISOString() }).toString());
+    if (!document.getElementById('calModal')) return;
+    if (data.calendarEmail) {
+      const acctEl = document.getElementById('calAcct');
+      if (acctEl) acctEl.textContent = ' · ' + data.calendarEmail;
+    }
+    if (data.needsAuth) {
+      addBtn.disabled = true;
+      paper.innerHTML = `<div class="cal-auth">
+        <h3>📅 Google Calendar 연결</h3>
+        <p>${esc(data.error || 'Google Calendar 일정을 보거나 편집하려면 Google 계정 연결이 필요해요.')}</p>
+        ${googleSignInButtonHtml('Sign in with Google')}
+        <div class="cover-err cal-err" id="calErr"></div>
+      </div>`;
+      const btn = document.getElementById('calConnectBtn');
+      const errEl = document.getElementById('calErr');
+      btn.onclick = async () => {
+        btn.disabled = true;
+        errEl.textContent = '';
+        try {
+          await api('/api/calendar/connect', { method: 'POST' });
+          openCalendar();
+        } catch (err) {
+          btn.disabled = false;
+          errEl.textContent = err.message;
+        }
+      };
+      return;
+    }
+    calEventsCache = Array.isArray(data.events) ? data.events : [];
+    renderCalendarBody(paper, monthLabel, toastMsg);
+  } catch (err) {
+    if (!document.getElementById('calModal')) return;
+    paper.innerHTML = `<div class="msg err">${esc(err.message)}</div>`;
+  }
+}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && document.getElementById('calModal')) closeCalendarModal();
+});
+
 async function route() {
   const h = location.hash;
+  if (h === '#/calendar') { location.replace('#/list'); openCalendar(); return; }
   const m = h.match(/^#\/e\/([0-9a-f-]+)/i);
   if (m) return openEntry(m[1]);
   if (h === '#/list') { if (entries.length) return renderList('current'); await loadList(); return; }
   // 첫 화면: 왼쪽에 최근 일기, 오른쪽에 목록이 있는 펼침 화면
   location.replace('#/list');
 }
-$search.addEventListener('input', () => { if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
-document.getElementById('write').onclick = startCompose;
+$search.addEventListener('input', () => { closeCalendarModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
+document.getElementById('write').onclick = () => { closeCalendarModal(); startCompose(); };
+document.getElementById('calendarBtn').onclick = () => openCalendar();
 document.querySelector('.brand').addEventListener('click', async (e) => { // 제목을 누르면 ↻ 새로 불러오기 때와 같은 목록 펼침 화면 (로컬 DB 기준)
   e.preventDefault();
-  composing = false; editId = null; spreadId = null; entries = [];
+  closeCalendarModal();
+  composing = false; editId = null; spreadId = null; composeDraft = null; entries = [];
   if (location.hash !== '#/list') location.hash = '#/list'; // route()가 목록을 불러와 그린다
   else await loadList();
 });
