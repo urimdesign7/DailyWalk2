@@ -130,7 +130,7 @@ details.sb{display:block}details.sb summary{cursor:pointer;padding:2px 0}
 .acts button[data-act=del]:hover{background:#fde8e6;color:#b3261e}
 
 /* 로그인 (잠금) 화면: 다이어리 이미지 배경 */
-body.locked{background-color:#231710;background-image:linear-gradient(180deg,rgba(20,12,8,.24),rgba(20,12,8,.46)),url(/src/assets/images/modern_diary_bg_1795861008678.jpg);background-position:center;background-size:cover;background-repeat:no-repeat;background-attachment:fixed;min-height:100vh}
+body.locked{background-color:#231710;background-image:linear-gradient(180deg,rgba(20,12,8,.24),rgba(20,12,8,.46)),url(./src/assets/images/modern_diary_bg_1795861008678.jpg);background-position:center;background-size:cover;background-repeat:no-repeat;background-attachment:fixed;min-height:100vh}
 body.locked .top{display:none}
 body.locked main{max-width:none;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
 #logout{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;color:var(--sub)}

@@ -146,7 +146,7 @@ async function decryptDataEnc(password: string): Promise<{ entries?: unknown[]; 
   if (!window.crypto?.subtle) {
     throw new Error('브라우저의 WebCrypto(HTTPS) 기능을 사용할 수 없어요.');
   }
-  const res = await origFetch('/data.enc', { cache: 'no-cache' });
+  const res = await origFetch('./data.enc', { cache: 'no-cache' });
   if (!res.ok) {
     throw new Error(`일기 데이터(data.enc)를 불러오지 못했어요. (HTTP ${res.status})`);
   }
