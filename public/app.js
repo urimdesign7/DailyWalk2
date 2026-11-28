@@ -18,6 +18,7 @@ const api = async (url, opts) => {
 /* ---------- 로그인 ---------- */
 async function showLogin(setupKnown) {
   closeCalendarModal();
+  closeTorahModal();
   document.body.classList.add('locked');
   entries = []; composing = false; editId = null;
   let st = { setup: true, firebaseGoogle: true };
@@ -701,7 +702,7 @@ let calEventsCache = [];
 function closeCalendarModal() {
   const modal = document.getElementById('calModal');
   if (modal) modal.remove();
-  document.body.classList.remove('modal-open');
+  if (!document.getElementById('torahModal')) document.body.classList.remove('modal-open');
 }
 function showCalendarConfirm({ title, message, confirmLabel, danger }) {
   return new Promise((resolve) => {
@@ -1057,6 +1058,7 @@ function renderCalendarBody(paper, monthLabel, toastMsg) {
   });
 }
 async function openCalendar(authNotice, toastMsg) {
+  closeTorahModal();
   let backdrop = document.getElementById('calModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1161,8 +1163,41 @@ async function openCalendar(authNotice, toastMsg) {
     paper.innerHTML = `<div class="msg err">${esc(err.message)}</div>`;
   }
 }
+const TORAH_URL = 'https://urimdesign7.github.io/TorahPortion/';
+function closeTorahModal() {
+  const modal = document.getElementById('torahModal');
+  if (modal) modal.remove();
+  if (!document.getElementById('calModal')) document.body.classList.remove('modal-open');
+}
+function openTorahModal() {
+  closeCalendarModal();
+  let backdrop = document.getElementById('torahModal');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'torahModal';
+    backdrop.className = 'cal-modal-backdrop';
+    backdrop.onclick = (ev) => { if (ev.target === backdrop) closeTorahModal(); };
+    document.body.appendChild(backdrop);
+  }
+  document.body.classList.add('modal-open');
+  backdrop.innerHTML = `<div class="cal-modal torah-modal" role="dialog" aria-modal="true" aria-label="이번주 토라">
+    <div class="cal-modal-head">
+      <div><b>📖 이번주 토라</b></div>
+      <div class="torah-head-acts">
+        <a class="btn torah-ext" href="${TORAH_URL}" target="_blank" rel="noopener noreferrer">새 탭으로 열기 ↗</a>
+        <button class="btn cal-close" id="torahClose" type="button" aria-label="닫기">✕ 닫기</button>
+      </div>
+    </div>
+    <div class="torah-paper">
+      <iframe class="torah-frame" src="${TORAH_URL}" title="이번주 토라"></iframe>
+    </div>
+  </div>`;
+  document.getElementById('torahClose').onclick = closeTorahModal;
+}
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && document.getElementById('calModal')) closeCalendarModal();
+  if (ev.key !== 'Escape') return;
+  if (document.getElementById('calModal')) closeCalendarModal();
+  if (document.getElementById('torahModal')) closeTorahModal();
 });
 
 async function route() {
@@ -1174,12 +1209,14 @@ async function route() {
   // 첫 화면: 왼쪽에 최근 일기, 오른쪽에 목록이 있는 펼침 화면
   location.replace('#/list');
 }
-$search.addEventListener('input', () => { closeCalendarModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
-document.getElementById('write').onclick = () => { closeCalendarModal(); startCompose(); };
+$search.addEventListener('input', () => { closeCalendarModal(); closeTorahModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
+document.getElementById('write').onclick = () => { closeCalendarModal(); closeTorahModal(); startCompose(); };
 document.getElementById('calendarBtn').onclick = () => openCalendar();
+document.getElementById('torahBtn').onclick = () => openTorahModal();
 document.querySelector('.brand').addEventListener('click', async (e) => { // 제목을 누르면 ↻ 새로 불러오기 때와 같은 목록 펼침 화면 (로컬 DB 기준)
   e.preventDefault();
   closeCalendarModal();
+  closeTorahModal();
   composing = false; editId = null; spreadId = null; composeDraft = null; entries = [];
   if (location.hash !== '#/list') location.hash = '#/list'; // route()가 목록을 불러와 그린다
   else await loadList();
