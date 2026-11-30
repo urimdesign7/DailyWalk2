@@ -532,13 +532,26 @@ function renderList2(list, base) {
     ta.rows = 1; ta.value = b.text; ta.dataset.path = path.join('.');
     if (b.color && /^#[0-9a-f]{6}$/i.test(b.color)) ta.style.color = b.color;
     ta.placeholder = i === 0 && !base.length && list.length === 1 ? '여기에 일기를 써 보세요…' : '';
-    const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+    const fit = () => {
+      const lp = document.getElementById('leftpage');
+      const st = lp ? lp.scrollTop : 0;
+      ta.style.height = 'auto';
+      ta.style.height = ta.scrollHeight + 'px';
+      ta.scrollTop = 0;
+      if (lp && lp.scrollTop !== st) lp.scrollTop = st;
+    };
     ta.addEventListener('input', () => handleInput(ta, path, fit));
     ta.addEventListener('keydown', (ev) => handleKey(ev, ta, path));
     ta.addEventListener('focus', () => { focusPath = path; syncToolbarState(); });
     row.append(gut, ta);
     wrap.appendChild(row);
-    new ResizeObserver(() => { if (ta.clientWidth) fit(); }).observe(ta); // 너비가 정해지면(레이아웃 후) 높이 재계산
+    let lastW = 0;
+    new ResizeObserver(() => {
+      if (ta.clientWidth && ta.clientWidth !== lastW) {
+        lastW = ta.clientWidth;
+        fit();
+      }
+    }).observe(ta); // 너비가 정해지거나 바뀔 때 높이 재계산
     if (b.children.length && (b.type !== 'toggle' || b.open)) {
       const kids = renderList2(b.children, path); kids.className = 'kids'; wrap.appendChild(kids);
     }
@@ -1231,5 +1244,133 @@ window.addEventListener('hashchange', () => { if (!document.body.classList.conta
   }
   let st = { authed: false };
   try { st = await api('/api/auth'); } catch {}
+  initCustomScrollbars();
   if (st.authed) route(); else showLogin();
 })();
+
+function initCustomScrollbars() {
+  if (document.documentElement.classList.contains('custom-scroll')) return;
+  document.documentElement.classList.add('custom-scroll');
+
+  const mkTrack = (cls) => {
+    const track = document.createElement('div');
+    track.className = 'cscroll-track ' + cls;
+    track.style.display = 'none';
+    const thumb = document.createElement('div');
+    thumb.className = 'cscroll-thumb';
+    track.appendChild(thumb);
+    document.body.appendChild(track);
+    return { track, thumb, timer: 0 };
+  };
+
+  const pageBar = mkTrack('page-scroll');
+  const lpBar = mkTrack('lp-scroll');
+
+  const pulse = (bar) => {
+    bar.track.classList.add('active');
+    clearTimeout(bar.timer);
+    bar.timer = setTimeout(() => bar.track.classList.remove('active'), 900);
+  };
+
+  const bindDrag = (bar, getMetrics, setScroll) => {
+    let dragging = false, startY = 0, startTop = 0;
+    bar.thumb.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragging = true;
+      startY = ev.clientY;
+      startTop = parseFloat(bar.thumb.style.top || '0') || 0;
+      bar.track.classList.add('active');
+      bar.thumb.setPointerCapture?.(ev.pointerId);
+    });
+    const onMove = (ev) => {
+      if (!dragging) return;
+      const m = getMetrics();
+      if (!m || m.maxScroll <= 0) return;
+      const nextTop = Math.min(m.maxThumbTop, Math.max(0, startTop + (ev.clientY - startY)));
+      setScroll((nextTop / m.maxThumbTop) * m.maxScroll);
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      pulse(bar);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    bar.track.addEventListener('pointerdown', (ev) => {
+      if (ev.target === bar.thumb) return;
+      const m = getMetrics();
+      if (!m || m.maxScroll <= 0) return;
+      const r = bar.track.getBoundingClientRect();
+      const targetTop = Math.min(m.maxThumbTop, Math.max(0, ev.clientY - r.top - m.thumbH / 2));
+      setScroll((targetTop / m.maxThumbTop) * m.maxScroll);
+      pulse(bar);
+    });
+  };
+
+  const calcMetrics = (trackH, viewH, scrollH) => {
+    const maxScroll = Math.max(0, scrollH - viewH);
+    if (maxScroll <= 2 || trackH <= 24) return null;
+    const normalThumb = trackH * (viewH / scrollH);
+    const thumbH = Math.min(Math.max(16, trackH - 12), Math.max(18, Math.round(normalThumb * 0.1)));
+    const maxThumbTop = Math.max(1, trackH - thumbH);
+    return { maxScroll, thumbH, maxThumbTop };
+  };
+
+  const getPageMetrics = () => {
+    const topEl = document.querySelector('.top');
+    const topOff = Math.max(8, Math.round((topEl ? topEl.getBoundingClientRect().bottom : 58) + 4));
+    pageBar.track.style.top = topOff + 'px';
+    pageBar.track.style.bottom = '8px';
+    pageBar.track.style.right = '3px';
+    const trackH = window.innerHeight - topOff - 8;
+    return calcMetrics(trackH, window.innerHeight, document.documentElement.scrollHeight);
+  };
+
+  const getLpMetrics = () => {
+    const lp = document.getElementById('leftpage');
+    if (!lp) return null;
+    lp.classList.add('custom-scroll');
+    if (!lp._csBound) {
+      lp._csBound = true;
+      lp.addEventListener('scroll', () => { pulse(lpBar); scheduleSync(); }, { passive: true });
+    }
+    const r = lp.getBoundingClientRect();
+    if (r.width < 10 || r.height < 40) return null;
+    const trackH = Math.max(20, Math.round(r.height - 12));
+    lpBar.track.style.top = Math.max(4, Math.round(r.top + 6)) + 'px';
+    lpBar.track.style.height = trackH + 'px';
+    lpBar.track.style.left = Math.round(r.right - 16) + 'px';
+    return calcMetrics(trackH, lp.clientHeight, lp.scrollHeight);
+  };
+
+  const applyBar = (bar, m, scrollTop) => {
+    if (!m) { bar.track.style.display = 'none'; return; }
+    bar.track.style.display = 'block';
+    const top = Math.min(m.maxThumbTop, Math.max(0, (scrollTop / m.maxScroll) * m.maxThumbTop));
+    bar.thumb.style.height = m.thumbH + 'px';
+    bar.thumb.style.top = top + 'px';
+  };
+
+  const syncAll = () => {
+    applyBar(pageBar, getPageMetrics(), window.scrollY || document.documentElement.scrollTop || 0);
+    const lp = document.getElementById('leftpage');
+    applyBar(lpBar, getLpMetrics(), lp ? lp.scrollTop : 0);
+  };
+
+  let raf = 0;
+  function scheduleSync() {
+    if (raf) return;
+    raf = requestAnimationFrame(() => { raf = 0; syncAll(); });
+  }
+
+  bindDrag(pageBar, getPageMetrics, (y) => window.scrollTo(0, y));
+  bindDrag(lpBar, getLpMetrics, (y) => { const lp = document.getElementById('leftpage'); if (lp) lp.scrollTop = y; });
+
+  window.addEventListener('scroll', () => { pulse(pageBar); scheduleSync(); }, { passive: true });
+  window.addEventListener('resize', scheduleSync, { passive: true });
+  new MutationObserver(scheduleSync).observe($app, { childList: true, subtree: true });
+  new ResizeObserver(scheduleSync).observe(document.body);
+  scheduleSync();
+}
