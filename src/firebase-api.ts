@@ -29,6 +29,13 @@ import {
   OperationType,
 } from './firebase';
 
+interface DiarySpan {
+  text: string;
+  color?: string;
+  bold?: boolean;
+  strike?: boolean;
+}
+
 interface DiaryBlock {
   type: string;
   text: string;
@@ -36,6 +43,8 @@ interface DiaryBlock {
   open?: boolean;
   color?: string;
   bold?: boolean;
+  strike?: boolean;
+  spans?: DiarySpan[];
   children: DiaryBlock[];
 }
 
@@ -134,6 +143,42 @@ function sanitizeBlocks(list: unknown, depth = 0): DiaryBlock[] {
     }
     if (b.bold === true) {
       clean.bold = true;
+    }
+    if (b.strike === true) {
+      clean.strike = true;
+    }
+    if (Array.isArray(b.spans) && b.spans.length > 0) {
+      const spans: DiarySpan[] = [];
+      for (const rawSpan of b.spans.slice(0, 500)) {
+        const sp = (rawSpan && typeof rawSpan === 'object' ? rawSpan : {}) as Record<string, unknown>;
+        const text = typeof sp.text === 'string' ? sp.text.slice(0, 20000) : '';
+        if (!text) continue;
+        const item: DiarySpan = { text };
+        if (typeof sp.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(sp.color)) {
+          item.color = sp.color.toLowerCase();
+        }
+        if (sp.bold === true) {
+          item.bold = true;
+        }
+        if (sp.strike === true) {
+          item.strike = true;
+        }
+        const prev = spans[spans.length - 1];
+        if (
+          prev &&
+          prev.color === item.color &&
+          Boolean(prev.bold) === Boolean(item.bold) &&
+          Boolean(prev.strike) === Boolean(item.strike)
+        ) {
+          prev.text += item.text;
+        } else {
+          spans.push(item);
+        }
+      }
+      if (spans.length) {
+        clean.spans = spans;
+        clean.text = spans.map((s) => s.text).join('').slice(0, 20000);
+      }
     }
     return clean;
   });

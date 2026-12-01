@@ -242,21 +242,142 @@ function renderList(keepPage) {
   $app.querySelectorAll('.lp button').forEach(b => b.onclick = () => { listPage = +b.dataset.p; renderList(); window.scrollTo(0, 0); });
 }
 
+function validHexColor(c) {
+  return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c.trim()) ? c.trim().toLowerCase() : '';
+}
+function cloneSpan(s, textOverride) {
+  const o = { text: textOverride !== undefined ? textOverride : String(s?.text || '') };
+  const color = validHexColor(s?.color);
+  if (color) o.color = color;
+  if (s?.bold) o.bold = true;
+  if (s?.strike) o.strike = true;
+  return o;
+}
+function normalizeSpans(list) {
+  const out = [];
+  for (const raw of (list || [])) {
+    const s = cloneSpan(raw);
+    if (!s.text) continue;
+    const prev = out[out.length - 1];
+    if (prev && prev.color === s.color && !!prev.bold === !!s.bold && !!prev.strike === !!s.strike) prev.text += s.text;
+    else out.push(s);
+  }
+  return out;
+}
+function getBlockSpans(b) {
+  if (Array.isArray(b?.spans) && b.spans.length) return normalizeSpans(b.spans);
+  const text = String(b?.text || '');
+  if (!text) return [];
+  return [cloneSpan({ text, color: b?.color, bold: b?.bold, strike: b?.strike })];
+}
+function setBlockSpans(b, spans) {
+  const norm = normalizeSpans(spans);
+  b.text = norm.map(s => s.text).join('');
+  if (!norm.length) {
+    delete b.spans;
+    return;
+  }
+  if (norm.length === 1) {
+    if (norm[0].color) b.color = norm[0].color; else delete b.color;
+    if (norm[0].bold) b.bold = true; else delete b.bold;
+    if (norm[0].strike) b.strike = true; else delete b.strike;
+    delete b.spans;
+    return;
+  }
+  delete b.color;
+  delete b.bold;
+  delete b.strike;
+  b.spans = norm;
+}
+function applySpanFormatRange(b, start, end, updater) {
+  const spans = getBlockSpans(b);
+  if (!spans.length || start >= end) return;
+  const out = [];
+  let pos = 0;
+  for (const sp of spans) {
+    const len = sp.text.length;
+    const spStart = pos;
+    const spEnd = pos + len;
+    pos = spEnd;
+    if (spEnd <= start || spStart >= end) {
+      out.push(cloneSpan(sp));
+      continue;
+    }
+    if (spStart < start) out.push(cloneSpan(sp, sp.text.slice(0, start - spStart)));
+    const midFrom = Math.max(0, start - spStart);
+    const midTo = Math.min(len, end - spStart);
+    if (midTo > midFrom) {
+      const mid = cloneSpan(sp, sp.text.slice(midFrom, midTo));
+      updater(mid);
+      out.push(mid);
+    }
+    if (spEnd > end) out.push(cloneSpan(sp, sp.text.slice(end - spStart)));
+  }
+  setBlockSpans(b, out);
+}
+function applySpanColorRange(b, start, end, color) {
+  const c = validHexColor(color) || undefined;
+  applySpanFormatRange(b, start, end, (sp) => {
+    if (c) sp.color = c; else delete sp.color;
+  });
+}
+function toggleSpanFlagRange(b, start, end, key) {
+  const spans = getBlockSpans(b);
+  if (!spans.length || start >= end) return;
+  let pos = 0, allSet = true, touched = false;
+  for (const sp of spans) {
+    const spEnd = pos + sp.text.length;
+    if (spEnd > start && pos < end) {
+      touched = true;
+      if (!sp[key]) { allSet = false; break; }
+    }
+    pos = spEnd;
+  }
+  const nextVal = touched ? !allSet : true;
+  applySpanFormatRange(b, start, end, (sp) => {
+    if (nextVal) sp[key] = true; else delete sp[key];
+  });
+}
+function trimBlockPrefix(b, count) {
+  if (count <= 0) return;
+  const spans = getBlockSpans(b);
+  if (!spans.length) { b.text = (b.text || '').slice(count); return; }
+  let rem = count;
+  const out = [];
+  for (const sp of spans) {
+    if (rem <= 0) { out.push(cloneSpan(sp)); continue; }
+    if (sp.text.length <= rem) { rem -= sp.text.length; continue; }
+    out.push(cloneSpan(sp, sp.text.slice(rem)));
+    rem = 0;
+  }
+  setBlockSpans(b, out);
+}
+function renderBlockTextHtml(b, emptyFallback) {
+  const spans = getBlockSpans(b);
+  if (!spans.length) return emptyFallback || '';
+  return spans.map(s => {
+    const t = esc(s.text);
+    const styles = [];
+    if (s.color) styles.push('color:' + esc(s.color));
+    if (s.bold) styles.push('font-weight:700');
+    if (s.strike) styles.push('text-decoration:line-through');
+    return styles.length ? '<span style="' + styles.join(';') + '">' + t + '</span>' : t;
+  }).join('');
+}
 // 읽기 전용으로 일기 본문 그리기
 function staticBlocks(list) {
   let n = 0, h = '';
   for (const b of list) {
     n = b.type === 'ol' ? n + 1 : 0;
     const kids = b.children && b.children.length ? '<div class="skids">' + staticBlocks(b.children) + '</div>' : '';
-    const t = esc(b.text);
-    const cs = b.color && /^#[0-9a-f]{6}$/i.test(b.color) ? ' style="color:' + esc(b.color) + '"' : '';
-    const bc = b.bold ? ' bold' : '';
-    if (b.type === 'toggle') h += '<details class="sb' + bc + '" open><summary' + cs + '>' + t + '</summary>' + kids + '</details>';
-    else if (b.type === 'todo') h += '<div class="sb todo' + (b.checked ? ' done' : '') + bc + '"><span class="g">' + (b.checked ? '☑' : '☐') + '</span><span' + cs + '>' + t + '</span></div>' + kids;
-    else if (b.type === 'ul') h += '<div class="sb' + bc + '"><span class="g">•</span><span' + cs + '>' + t + '</span></div>' + kids;
-    else if (b.type === 'ol') h += '<div class="sb' + bc + '"><span class="g num">' + n + '.</span><span' + cs + '>' + t + '</span></div>' + kids;
-    else if (/^h[123]$/.test(b.type)) h += '<div class="sb ' + b.type + bc + '"><span' + cs + '>' + t + '</span></div>' + kids;
-    else h += '<div class="sb' + bc + '"><span' + cs + '>' + (t || '&nbsp;') + '</span></div>' + kids;
+    const th = renderBlockTextHtml(b);
+    const bc = (b.bold ? ' bold' : '') + (b.strike ? ' strike' : '');
+    if (b.type === 'toggle') h += '<details class="sb' + bc + '" open><summary>' + th + '</summary>' + kids + '</details>';
+    else if (b.type === 'todo') h += '<div class="sb todo' + (b.checked ? ' done' : '') + bc + '"><span class="g">' + (b.checked ? '☑' : '☐') + '</span><span>' + th + '</span></div>' + kids;
+    else if (b.type === 'ul') h += '<div class="sb' + bc + '"><span class="g">•</span><span>' + th + '</span></div>' + kids;
+    else if (b.type === 'ol') h += '<div class="sb' + bc + '"><span class="g num">' + n + '.</span><span>' + th + '</span></div>' + kids;
+    else if (/^h[123]$/.test(b.type)) h += '<div class="sb ' + b.type + bc + '"><span>' + th + '</span></div>' + kids;
+    else h += '<div class="sb' + bc + '"><span>' + (th || '&nbsp;') + '</span></div>' + kids;
   }
   return h;
 }
@@ -276,22 +397,240 @@ function toolbarHtml(withStatus) {
     + '<button type="button" data-t="p">본문</button><button type="button" data-t="todo">☑ 체크박스</button><button type="button" data-t="toggle">▸ 토글</button><button type="button" data-t="ul">• 점 목록</button><button type="button" data-t="ol">1. 숫자 목록</button><button type="button" data-t="h2">제목</button>'
     + '<span class="tsep" aria-hidden="true"></span>'
     + '<button type="button" class="tbold" data-bold="1" title="글자 굵게 (Ctrl+B)" aria-label="글자 굵게" aria-pressed="false"><b>B</b> 굵게</button>'
+    + '<button type="button" class="tstrike" data-strike="1" title="가운데 줄긋기 (Ctrl+Shift+X)" aria-label="가운데 줄긋기" aria-pressed="false"><s>S</s> 줄긋기</button>'
     + '<span class="tsep" aria-hidden="true"></span>'
     + '<span class="colors">' + swatches + '<label class="cpick" title="원하는 글자 색 직접 선택">색상<input type="color" class="cpick-in" value="#2b2420" aria-label="직접 글자 색 선택"></label></span>'
     + (withStatus ? '<span class="status" id="status"></span>' : '')
     + '</div>';
 }
+let lastEdSel = null;
+function rgbToHex(c) {
+  if (!c) return '';
+  const hx = validHexColor(c);
+  if (hx) return hx;
+  const m = String(c).match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!m) return '';
+  return '#' + [m[1], m[2], m[3]].map(n => Math.max(0, Math.min(255, +n)).toString(16).padStart(2, '0')).join('');
+}
+function getEdElement(path) {
+  return path ? document.querySelector(`.blk-ed[data-path="${path.join('.')}"]`) : null;
+}
+function getEdSelectionOffsets(ed) {
+  if (!ed) return null;
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return null;
+  const r = sel.getRangeAt(0);
+  if (!ed.contains(r.startContainer) || !ed.contains(r.endContainer)) return null;
+  let start = 0, end = 0, total = 0, foundStart = false, foundEnd = false;
+  const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = w.nextNode())) {
+    const len = node.nodeValue.length;
+    if (!foundStart && node === r.startContainer) { start = total + r.startOffset; foundStart = true; }
+    if (!foundEnd && node === r.endContainer) { end = total + r.endOffset; foundEnd = true; }
+    total += len;
+  }
+  if (!foundStart) start = r.startContainer === ed ? (r.startOffset === 0 ? 0 : total) : total;
+  if (!foundEnd) end = r.endContainer === ed ? (r.endOffset === 0 ? 0 : total) : total;
+  return start <= end ? { start, end } : { start: end, end: start };
+}
+function setEdSelectionOffsets(ed, start, end) {
+  if (!ed) return;
+  const sel = window.getSelection();
+  if (!sel) return;
+  const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+  let node, total = 0;
+  let sNode = null, sOff = 0, eNode = null, eOff = 0;
+  while ((node = w.nextNode())) {
+    const len = node.nodeValue.length;
+    if (!sNode && start <= total + len) { sNode = node; sOff = Math.max(0, start - total); }
+    if (!eNode && end <= total + len) { eNode = node; eOff = Math.max(0, end - total); }
+    total += len;
+  }
+  const range = document.createRange();
+  if (sNode && eNode) {
+    range.setStart(sNode, sOff);
+    range.setEnd(eNode, eOff);
+  } else {
+    range.selectNodeContents(ed);
+    range.collapse(end > 0 ? false : true);
+  }
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+function saveEditorSelection() {
+  const act = document.activeElement;
+  if (!act || !act.classList?.contains('blk-ed')) return;
+  const pStr = act.dataset.path;
+  if (!pStr) return;
+  const off = getEdSelectionOffsets(act);
+  if (off) {
+    const path = pStr.split('.').map(Number);
+    focusPath = path;
+    lastEdSel = { path, start: off.start, end: off.end };
+  }
+}
+document.addEventListener('selectionchange', () => {
+  const act = document.activeElement;
+  if (act && act.classList?.contains('blk-ed')) {
+    saveEditorSelection();
+    syncToolbarState();
+  }
+});
+function renderEdContent(ed, b) {
+  const spans = getBlockSpans(b);
+  const baseColor = !b.spans ? validHexColor(b.color) : '';
+  const baseBold = !b.spans && !!b.bold;
+  const baseStrike = !b.spans && !!b.strike;
+  ed.dataset.baseColor = baseColor;
+  ed.dataset.baseBold = baseBold ? '1' : '';
+  ed.dataset.baseStrike = baseStrike ? '1' : '';
+  ed.style.color = baseColor;
+  const row = ed.closest('.blk');
+  if (row) {
+    row.classList.toggle('bold', baseBold);
+    row.classList.toggle('strike', baseStrike);
+  }
+  ed.innerHTML = '';
+  if (!spans.length) return;
+  if (!b.spans) {
+    ed.appendChild(document.createTextNode(b.text));
+    return;
+  }
+  for (const sp of spans) {
+    if (sp.color || sp.bold || sp.strike) {
+      const el = document.createElement('span');
+      if (sp.color) { el.dataset.c = sp.color; el.style.color = sp.color; }
+      if (sp.bold) { el.dataset.b = '1'; el.style.fontWeight = '700'; }
+      if (sp.strike) { el.dataset.s = '1'; el.style.textDecoration = 'line-through'; }
+      el.textContent = sp.text;
+      ed.appendChild(el);
+    } else {
+      ed.appendChild(document.createTextNode(sp.text));
+    }
+  }
+}
+function readSpansFromEd(ed) {
+  const baseColor = validHexColor(ed.dataset.baseColor) || undefined;
+  const baseBold = ed.dataset.baseBold === '1';
+  const baseStrike = ed.dataset.baseStrike === '1';
+  const out = [];
+  const walk = (node, curColor, curBold, curStrike, isRoot) => {
+    if (node.nodeType === 3) {
+      const txt = (node.nodeValue || '').replace(/\u200B/g, '');
+      if (txt) out.push(cloneSpan({ text: txt, color: curColor, bold: curBold, strike: curStrike }));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName;
+    if (tag === 'BR') {
+      if (node.nextSibling) out.push(cloneSpan({ text: '\n', color: curColor, bold: curBold, strike: curStrike }));
+      return;
+    }
+    let nextColor = curColor;
+    if (node.dataset && node.dataset.c) {
+      const hx = validHexColor(node.dataset.c);
+      if (hx) nextColor = hx;
+    } else if (node.style && node.style.color) {
+      const hx = rgbToHex(node.style.color);
+      if (hx) nextColor = hx;
+    }
+    let nextBold = curBold;
+    if ((node.dataset && node.dataset.b === '1') || tag === 'B' || tag === 'STRONG' || node.style?.fontWeight === 'bold' || Number(node.style?.fontWeight) >= 600) {
+      nextBold = true;
+    }
+    let nextStrike = curStrike;
+    if ((node.dataset && node.dataset.s === '1') || tag === 'S' || tag === 'DEL' || tag === 'STRIKE' || (node.style?.textDecoration || '').includes('line-through')) {
+      nextStrike = true;
+    }
+    const isBlock = !isRoot && (tag === 'DIV' || tag === 'P');
+    if (isBlock && out.length) out.push(cloneSpan({ text: '\n', color: curColor, bold: curBold, strike: curStrike }));
+    for (const ch of node.childNodes) walk(ch, nextColor, nextBold, nextStrike, false);
+  };
+  for (const ch of ed.childNodes) walk(ch, baseColor, baseBold, baseStrike, true);
+  return normalizeSpans(out);
+}
+function syncBlockFromDom(ed, b, composingIme) {
+  const spans = readSpansFromEd(ed);
+  if (!spans.length) {
+    b.text = '';
+    delete b.spans;
+    if (!composingIme && ed.innerHTML) ed.innerHTML = '';
+    return;
+  }
+  if (!b.spans) {
+    const baseColor = validHexColor(ed.dataset.baseColor) || undefined;
+    const baseBold = ed.dataset.baseBold === '1';
+    const baseStrike = ed.dataset.baseStrike === '1';
+    if (spans.every(s => s.color === baseColor && !!s.bold === baseBold && !!s.strike === baseStrike)) {
+      b.text = spans.map(s => s.text).join('');
+      if (baseColor) b.color = baseColor; else delete b.color;
+      if (baseBold) b.bold = true; else delete b.bold;
+      if (baseStrike) b.strike = true; else delete b.strike;
+      delete b.spans;
+      return;
+    }
+  }
+  setBlockSpans(b, spans);
+}
+function getSelectionFormat(b, ed) {
+  if (!b) return { color: '', bold: false, strike: false };
+  if (!b.spans) return { color: validHexColor(b.color), bold: !!b.bold, strike: !!b.strike };
+  const off = getEdSelectionOffsets(ed);
+  const spans = getBlockSpans(b);
+  if (!spans.length || !off) return { color: '', bold: false, strike: false };
+  const start = off.start, end = off.end;
+  if (start === end) {
+    const probe = Math.max(0, start - 1);
+    let pos = 0;
+    for (const sp of spans) {
+      if (probe < pos + sp.text.length) {
+        return { color: sp.color || '', bold: !!sp.bold, strike: !!sp.strike };
+      }
+      pos += sp.text.length;
+    }
+    return { color: '', bold: false, strike: false };
+  }
+  let pos = 0, color = null, allBold = true, allStrike = true, any = false;
+  for (const sp of spans) {
+    const spEnd = pos + sp.text.length;
+    if (spEnd > start && pos < end) {
+      any = true;
+      const c = sp.color || '';
+      if (color === null) color = c;
+      else if (color !== c) color = '';
+      if (!sp.bold) allBold = false;
+      if (!sp.strike) allStrike = false;
+    }
+    pos = spEnd;
+  }
+  return { color: color || '', bold: any && allBold, strike: any && allStrike };
+}
 function syncToolbarState() {
   const b = focusPath ? getBlock(focusPath) : null;
-  const cur = (b && b.color && /^#[0-9a-f]{6}$/i.test(b.color)) ? b.color.toLowerCase() : '';
+  const ed = getEdElement(focusPath);
+  const fmt = getSelectionFormat(b, ed);
+  const cur = fmt.color;
   document.querySelectorAll('.toolbar .cswatch').forEach(btn => btn.classList.toggle('on', (btn.dataset.c || '') === cur));
   const pick = document.querySelector('.toolbar .cpick-in');
   if (pick) pick.value = cur || '#2b2420';
   document.querySelectorAll('.toolbar .tbold').forEach(btn => {
-    const on = !!(b && b.bold);
-    btn.classList.toggle('on', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.classList.toggle('on', fmt.bold);
+    btn.setAttribute('aria-pressed', fmt.bold ? 'true' : 'false');
   });
+  document.querySelectorAll('.toolbar .tstrike').forEach(btn => {
+    btn.classList.toggle('on', fmt.strike);
+    btn.setAttribute('aria-pressed', fmt.strike ? 'true' : 'false');
+  });
+}
+function getTargetSelection(targetPath, ed) {
+  const pathKey = targetPath.join('.');
+  const liveOff = getEdSelectionOffsets(ed);
+  if (liveOff) return liveOff;
+  if (lastEdSel && lastEdSel.path.join('.') === pathKey) {
+    return { start: lastEdSel.start, end: lastEdSel.end };
+  }
+  return null;
 }
 function applyBlockColor(color, autoSave) {
   const targetPath = focusPath || (blocks.length ? [0] : null);
@@ -299,32 +638,80 @@ function applyBlockColor(color, autoSave) {
   focusPath = targetPath;
   const b = getBlock(targetPath);
   if (!b) return;
-  b.color = color || undefined;
-  const ta = document.querySelector(`textarea[data-path="${targetPath.join('.')}"]`);
-  if (ta) ta.style.color = b.color || '';
+  const ed = getEdElement(targetPath);
+  const off = getTargetSelection(targetPath, ed);
+  const cleanColor = validHexColor(color);
+  if (off && off.start < off.end && b.text.length) {
+    applySpanColorRange(b, off.start, off.end, cleanColor);
+    if (ed) {
+      const hadFocus = document.activeElement === ed;
+      renderEdContent(ed, b);
+      if (hadFocus) setEdSelectionOffsets(ed, off.start, off.end);
+      lastEdSel = { path: targetPath, start: off.start, end: off.end };
+    }
+  } else {
+    if (b.spans) {
+      const next = getBlockSpans(b).map(sp => {
+        const copy = cloneSpan(sp);
+        if (cleanColor) copy.color = cleanColor; else delete copy.color;
+        return copy;
+      });
+      setBlockSpans(b, next);
+    } else {
+      if (cleanColor) b.color = cleanColor; else delete b.color;
+    }
+    if (ed) {
+      const hadFocus = document.activeElement === ed;
+      renderEdContent(ed, b);
+      if (hadFocus && off) setEdSelectionOffsets(ed, off.start, off.end);
+    }
+  }
   syncToolbarState();
   if (autoSave) changed();
 }
-function toggleBlockBold(autoSave) {
+function toggleBlockFlag(key, autoSave) {
   const targetPath = focusPath || (blocks.length ? [0] : null);
   if (!targetPath) return;
   focusPath = targetPath;
   const b = getBlock(targetPath);
   if (!b) return;
-  if (b.bold) delete b.bold; else b.bold = true;
-  const ta = document.querySelector(`textarea[data-path="${targetPath.join('.')}"]`);
-  if (ta) {
-    const row = ta.closest('.blk');
-    if (row) row.classList.toggle('bold', !!b.bold);
-    ta.style.height = 'auto';
-    ta.style.height = ta.scrollHeight + 'px';
+  const ed = getEdElement(targetPath);
+  const off = getTargetSelection(targetPath, ed);
+  if (off && off.start < off.end && b.text.length) {
+    toggleSpanFlagRange(b, off.start, off.end, key);
+    if (ed) {
+      const hadFocus = document.activeElement === ed;
+      renderEdContent(ed, b);
+      if (hadFocus) setEdSelectionOffsets(ed, off.start, off.end);
+      lastEdSel = { path: targetPath, start: off.start, end: off.end };
+    }
+  } else {
+    if (b.spans) {
+      const spans = getBlockSpans(b);
+      const nextVal = !spans.every(sp => !!sp[key]);
+      setBlockSpans(b, spans.map(sp => {
+        const copy = cloneSpan(sp);
+        if (nextVal) copy[key] = true; else delete copy[key];
+        return copy;
+      }));
+    } else {
+      if (b[key]) delete b[key]; else b[key] = true;
+    }
+    if (ed) {
+      const hadFocus = document.activeElement === ed;
+      renderEdContent(ed, b);
+      if (hadFocus && off) setEdSelectionOffsets(ed, off.start, off.end);
+    }
   }
   syncToolbarState();
   if (autoSave) changed();
 }
+function toggleBlockBold(autoSave) { toggleBlockFlag('bold', autoSave); }
+function toggleBlockStrike(autoSave) { toggleBlockFlag('strike', autoSave); }
 function bindToolbar(tb, autoSave) {
   if (!tb) return;
   tb.addEventListener('mousedown', (ev) => {
+    saveEditorSelection();
     const typeBtn = ev.target.closest('[data-t]');
     if (typeBtn) {
       ev.preventDefault();
@@ -344,6 +731,12 @@ function bindToolbar(tb, autoSave) {
       toggleBlockBold(autoSave);
       return;
     }
+    const strikeBtn = ev.target.closest('[data-strike]');
+    if (strikeBtn) {
+      ev.preventDefault();
+      toggleBlockStrike(autoSave);
+      return;
+    }
     const colorBtn = ev.target.closest('[data-c]');
     if (colorBtn) {
       ev.preventDefault();
@@ -352,6 +745,7 @@ function bindToolbar(tb, autoSave) {
   });
   const pick = tb.querySelector('.cpick-in');
   if (pick) {
+    pick.addEventListener('mousedown', saveEditorSelection);
     pick.addEventListener('input', () => applyBlockColor(pick.value, autoSave));
     pick.addEventListener('change', () => applyBlockColor(pick.value, autoSave));
   }
@@ -503,6 +897,7 @@ async function openEntry(id) {
 }
 
 function render(focus) {
+  lastEdSel = null;
   const ed = document.getElementById('editor');
   ed.innerHTML = '';
   ed.appendChild(renderList2(blocks, []));
@@ -516,7 +911,7 @@ function renderList2(list, base) {
     const path = [...base, i];
     n = b.type === 'ol' ? n + 1 : 0;
     const row = document.createElement('div');
-    row.className = `blk ${b.type}${b.type === 'todo' && b.checked ? ' done' : ''}${b.bold ? ' bold' : ''}`;
+    row.className = `blk ${b.type}${b.type === 'todo' && b.checked ? ' done' : ''}${b.bold ? ' bold' : ''}${b.strike ? ' strike' : ''}`;
     const gut = document.createElement('div'); gut.className = 'gut';
     if (b.type === 'todo') {
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = b.checked;
@@ -528,30 +923,44 @@ function renderList2(list, base) {
       gut.className = 'gut tog' + (b.open ? ' open' : ''); gut.textContent = '▶';
       gut.onclick = () => { b.open = !b.open; changed(); render(); };
     }
-    const ta = document.createElement('textarea');
-    ta.rows = 1; ta.value = b.text; ta.dataset.path = path.join('.');
-    if (b.color && /^#[0-9a-f]{6}$/i.test(b.color)) ta.style.color = b.color;
-    ta.placeholder = i === 0 && !base.length && list.length === 1 ? '여기에 일기를 써 보세요…' : '';
-    const fit = () => {
-      const lp = document.getElementById('leftpage');
-      const st = lp ? lp.scrollTop : 0;
-      ta.style.height = 'auto';
-      ta.style.height = ta.scrollHeight + 'px';
-      ta.scrollTop = 0;
-      if (lp && lp.scrollTop !== st) lp.scrollTop = st;
-    };
-    ta.addEventListener('input', () => handleInput(ta, path, fit));
-    ta.addEventListener('keydown', (ev) => handleKey(ev, ta, path));
-    ta.addEventListener('focus', () => { focusPath = path; syncToolbarState(); });
-    row.append(gut, ta);
-    wrap.appendChild(row);
-    let lastW = 0;
-    new ResizeObserver(() => {
-      if (ta.clientWidth && ta.clientWidth !== lastW) {
-        lastW = ta.clientWidth;
-        fit();
+    const ed = document.createElement('div');
+    ed.className = 'blk-ed';
+    ed.contentEditable = 'true';
+    ed.setAttribute('role', 'textbox');
+    ed.setAttribute('aria-multiline', 'true');
+    ed.dataset.path = path.join('.');
+    if (i === 0 && !base.length && list.length === 1) ed.dataset.placeholder = '여기에 일기를 써 보세요…';
+    renderEdContent(ed, b);
+    let composingIme = false;
+    ed.addEventListener('compositionstart', () => { composingIme = true; });
+    ed.addEventListener('compositionend', () => { composingIme = false; handleInput(ed, path, false); });
+    ed.addEventListener('input', (ev) => handleInput(ed, path, composingIme || ev.isComposing));
+    ed.addEventListener('keydown', (ev) => handleKey(ev, ed, path));
+    ed.addEventListener('paste', (ev) => {
+      ev.preventDefault();
+      const txt = (ev.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+      if (!txt) return;
+      if (!document.execCommand('insertText', false, txt)) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount) {
+          const r = sel.getRangeAt(0);
+          r.deleteContents();
+          const tn = document.createTextNode(txt);
+          r.insertNode(tn);
+          r.setStartAfter(tn);
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
       }
-    }).observe(ta); // 너비가 정해지거나 바뀔 때 높이 재계산
+      syncBlockFromDom(ed, b, false);
+      changed();
+    });
+    ed.addEventListener('focus', () => { focusPath = path; saveEditorSelection(); syncToolbarState(); });
+    ed.addEventListener('mouseup', () => { saveEditorSelection(); syncToolbarState(); });
+    ed.addEventListener('keyup', () => { saveEditorSelection(); syncToolbarState(); });
+    row.append(gut, ed);
+    wrap.appendChild(row);
     if (b.children.length && (b.type !== 'toggle' || b.open)) {
       const kids = renderList2(b.children, path); kids.className = 'kids'; wrap.appendChild(kids);
     }
@@ -559,23 +968,34 @@ function renderList2(list, base) {
   return wrap;
 }
 function focusAt(path, end = true) {
-  const ta = document.querySelector(`textarea[data-path="${path.join('.')}"]`);
-  if (!ta) return;
-  ta.focus();
-  const p = end ? ta.value.length : 0; ta.setSelectionRange(p, p);
+  const ed = getEdElement(path);
+  if (!ed) return;
+  ed.focus();
+  const len = (getBlock(path)?.text || '').length;
+  const p = end ? len : 0;
+  setEdSelectionOffsets(ed, p, p);
+  saveEditorSelection();
+  syncToolbarState();
 }
 const SHORTCUTS = [[/^(?:-|\*|•) /, 'ul'], [/^\d+[.)] /, 'ol'], [/^\[ ?\] /, 'todo'], [/^> /, 'toggle']];
-function handleInput(ta, path, fit) {
+function handleInput(ed, path, composingIme) {
   const b = getBlock(path);
-  fit();
-  if (b.type === 'p' || b.type === 'h1' || b.type === 'h2' || b.type === 'h3') {
+  syncBlockFromDom(ed, b, composingIme);
+  if (!composingIme && (b.type === 'p' || b.type === 'h1' || b.type === 'h2' || b.type === 'h3')) {
     for (const [re, t] of SHORTCUTS) {
-      if (re.test(ta.value)) { b.type = t; b.text = ta.value.replace(re, ''); if (t === 'toggle') b.open = true; changed(); return render(path); }
+      if (re.test(b.text)) {
+        b.type = t;
+        const m = b.text.match(re);
+        if (m) trimBlockPrefix(b, m[0].length);
+        if (t === 'toggle') b.open = true;
+        changed();
+        return render(path);
+      }
     }
   }
-  b.text = ta.value; changed();
+  changed();
 }
-function handleKey(ev, ta, path) {
+function handleKey(ev, ed, path) {
   const b = getBlock(path), list = getList(path), idx = path[path.length - 1];
   if (ev.isComposing) return; // 한글 조합 중에는 무시
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'b') {
@@ -584,6 +1004,32 @@ function handleKey(ev, ta, path) {
     toggleBlockBold(!composing);
     return;
   }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'x') {
+    ev.preventDefault();
+    focusPath = path;
+    toggleBlockStrike(!composing);
+    return;
+  }
+  if (ev.key === 'Enter' && ev.shiftKey) {
+    ev.preventDefault();
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount) {
+      const r = sel.getRangeAt(0);
+      if (ed.contains(r.commonAncestorContainer)) {
+        r.deleteContents();
+        const tn = document.createTextNode('\n');
+        r.insertNode(tn);
+        r.setStartAfter(tn);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        syncBlockFromDom(ed, b, false);
+        changed();
+      }
+    }
+    return;
+  }
+  const off = getEdSelectionOffsets(ed) || { start: 0, end: 0 };
   if (ev.key === 'Enter' && !ev.shiftKey) {
     ev.preventDefault();
     if (!b.text && b.type !== 'p') { // 빈 줄에서 Enter → 목록 끝내기(본문으로)
@@ -602,7 +1048,7 @@ function handleKey(ev, ta, path) {
     const prev = list[idx - 1]; list.splice(idx, 1); prev.children.push(b);
     if (prev.type === 'toggle') prev.open = true;
     changed(); render([...path.slice(0, -1), idx - 1, prev.children.length - 1]);
-  } else if (ev.key === 'Backspace' && ta.selectionStart === 0 && ta.selectionEnd === 0) {
+  } else if (ev.key === 'Backspace' && off.start === 0 && off.end === 0) {
     if (b.type !== 'p') { ev.preventDefault(); b.type = 'p'; changed(); render(path); }
     else if (!b.text && (list.length > 1 || path.length > 1)) {
       ev.preventDefault();
@@ -611,12 +1057,12 @@ function handleKey(ev, ta, path) {
       const target = idx > 0 ? lastDescendant([...path.slice(0, -1), idx - 1]) : path.slice(0, -1);
       render(target.length ? target : [0]);
     }
-  } else if (ev.key === 'ArrowUp' && ta.selectionStart === 0) {
-    const all = [...document.querySelectorAll('#editor textarea')], i = all.indexOf(ta);
-    if (i > 0) { ev.preventDefault(); all[i - 1].focus(); }
-  } else if (ev.key === 'ArrowDown' && ta.selectionEnd === ta.value.length) {
-    const all = [...document.querySelectorAll('#editor textarea')], i = all.indexOf(ta);
-    if (i < all.length - 1) { ev.preventDefault(); all[i + 1].focus(); }
+  } else if (ev.key === 'ArrowUp' && off.start === 0) {
+    const all = [...document.querySelectorAll('#editor .blk-ed')], i = all.indexOf(ed);
+    if (i > 0) { ev.preventDefault(); focusAt(all[i - 1].dataset.path.split('.').map(Number), true); }
+  } else if (ev.key === 'ArrowDown' && off.end === (b.text || '').length) {
+    const all = [...document.querySelectorAll('#editor .blk-ed')], i = all.indexOf(ed);
+    if (i < all.length - 1) { ev.preventDefault(); focusAt(all[i + 1].dataset.path.split('.').map(Number), false); }
   }
 }
 function lastDescendant(path) {
@@ -665,7 +1111,7 @@ let turning = false;
 document.addEventListener('keydown', (ev) => {
   if (!/^#\/e\//.test(location.hash) || ev.isComposing) return;
   const t = ev.target.tagName;
-  if (t === 'TEXTAREA' || t === 'INPUT') return;
+  if (t === 'TEXTAREA' || t === 'INPUT' || ev.target.isContentEditable) return;
   const i = entries.findIndex(x => x.id === curId);
   if (ev.key === 'ArrowLeft') turnTo(entries[i + 1], 'prev');
   if (ev.key === 'ArrowRight') turnTo(entries[i - 1], 'next');
