@@ -254,8 +254,10 @@ body.modal-open{overflow:hidden}
 .cal-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
 @media (max-width:640px){.cal-modal-backdrop{padding:10px}.cal-modal{max-height:92vh}.cal-paper{padding:12px 12px 20px}.cal-cell{min-height:66px;padding:3px 4px}.cal-chip{font-size:10.5px;padding:1px 3px}.cal-chip-t{display:none}.cal-ev{flex-wrap:wrap}.cal-ev-time{min-width:auto;width:100%}.cal-ev-acts{width:100%;justify-content:flex-end}}
 
-/* 이번주 토라 팝업 */
+/* 이번주 토라 / 재정관리 팝업 */
 .torah-modal{width:min(1040px,100%);height:min(88vh,860px)}
+.finance-modal{width:min(1000px,100%);height:min(88vh,860px)}
+@media (min-width:1380px){.finance-modal{width:min(1340px,100%)}}
 .torah-head-acts{display:flex;align-items:center;gap:8px}
 .torah-ext{font-size:13px;padding:4px 10px;text-decoration:none}
 .torah-paper{padding:0;overflow:hidden;display:flex;flex:1;background:#fff}

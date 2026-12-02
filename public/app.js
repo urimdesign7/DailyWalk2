@@ -1679,7 +1679,7 @@ function openFinanceModal() {
     document.body.appendChild(backdrop);
   }
   document.body.classList.add('modal-open');
-  backdrop.innerHTML = `<div class="cal-modal torah-modal" role="dialog" aria-modal="true" aria-label="재정관리">
+  backdrop.innerHTML = `<div class="cal-modal finance-modal" role="dialog" aria-modal="true" aria-label="재정관리">
     <div class="cal-modal-head">
       <div><b>💰 재정관리</b></div>
       <div class="torah-head-acts">
