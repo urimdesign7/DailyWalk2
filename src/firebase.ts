@@ -14,15 +14,16 @@ const dbId = (firestoreAppConfig as { firestoreDatabaseId?: string }).firestoreD
 export const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  googleProvider.addScope(scope);
+}
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-const calendarApp = hasFirestoreId ? app : initializeApp(firebaseConfig, 'calendarOAuth');
-export const calendarAuth = hasFirestoreId ? auth : getAuth(calendarApp);
+export const calendarAuth = auth;
 export const calendarProvider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   calendarProvider.addScope(scope);
 }
-calendarProvider.setCustomParameters({ prompt: 'consent' });
 
 export enum OperationType {
   CREATE = 'create',

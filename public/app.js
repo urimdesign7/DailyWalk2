@@ -19,6 +19,7 @@ const api = async (url, opts) => {
 async function showLogin(setupKnown) {
   closeCalendarModal();
   closeTorahModal();
+  closeFinanceModal();
   document.body.classList.add('locked');
   entries = []; composing = false; editId = null;
   let st = { setup: true, firebaseGoogle: true };
@@ -1158,10 +1159,15 @@ function googleSignInButtonHtml(text) {
   </button>`;
 }
 let calEventsCache = [];
+function syncModalOpenBody() {
+  if (!document.getElementById('calModal') && !document.getElementById('torahModal') && !document.getElementById('financeModal')) {
+    document.body.classList.remove('modal-open');
+  }
+}
 function closeCalendarModal() {
   const modal = document.getElementById('calModal');
   if (modal) modal.remove();
-  if (!document.getElementById('torahModal')) document.body.classList.remove('modal-open');
+  syncModalOpenBody();
 }
 function showCalendarConfirm({ title, message, confirmLabel, danger }) {
   return new Promise((resolve) => {
@@ -1518,6 +1524,7 @@ function renderCalendarBody(paper, monthLabel, toastMsg) {
 }
 async function openCalendar(authNotice, toastMsg) {
   closeTorahModal();
+  closeFinanceModal();
   let backdrop = document.getElementById('calModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1623,13 +1630,15 @@ async function openCalendar(authNotice, toastMsg) {
   }
 }
 const TORAH_URL = 'https://urimdesign7.github.io/TorahPortion/';
+const FINANCE_URL = 'https://urimdesign7.github.io/StewardMap/';
 function closeTorahModal() {
   const modal = document.getElementById('torahModal');
   if (modal) modal.remove();
-  if (!document.getElementById('calModal')) document.body.classList.remove('modal-open');
+  syncModalOpenBody();
 }
 function openTorahModal() {
   closeCalendarModal();
+  closeFinanceModal();
   let backdrop = document.getElementById('torahModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1653,10 +1662,42 @@ function openTorahModal() {
   </div>`;
   document.getElementById('torahClose').onclick = closeTorahModal;
 }
+function closeFinanceModal() {
+  const modal = document.getElementById('financeModal');
+  if (modal) modal.remove();
+  syncModalOpenBody();
+}
+function openFinanceModal() {
+  closeCalendarModal();
+  closeTorahModal();
+  let backdrop = document.getElementById('financeModal');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'financeModal';
+    backdrop.className = 'cal-modal-backdrop';
+    backdrop.onclick = (ev) => { if (ev.target === backdrop) closeFinanceModal(); };
+    document.body.appendChild(backdrop);
+  }
+  document.body.classList.add('modal-open');
+  backdrop.innerHTML = `<div class="cal-modal torah-modal" role="dialog" aria-modal="true" aria-label="재정관리">
+    <div class="cal-modal-head">
+      <div><b>💰 재정관리</b></div>
+      <div class="torah-head-acts">
+        <a class="btn torah-ext" href="${FINANCE_URL}" target="_blank" rel="noopener noreferrer">새 탭으로 열기 ↗</a>
+        <button class="btn cal-close" id="financeClose" type="button" aria-label="닫기">✕ 닫기</button>
+      </div>
+    </div>
+    <div class="torah-paper">
+      <iframe class="torah-frame" src="${FINANCE_URL}" title="재정관리"></iframe>
+    </div>
+  </div>`;
+  document.getElementById('financeClose').onclick = closeFinanceModal;
+}
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
   if (document.getElementById('calModal')) closeCalendarModal();
   if (document.getElementById('torahModal')) closeTorahModal();
+  if (document.getElementById('financeModal')) closeFinanceModal();
 });
 
 async function route() {
@@ -1668,14 +1709,16 @@ async function route() {
   // 첫 화면: 왼쪽에 최근 일기, 오른쪽에 목록이 있는 펼침 화면
   location.replace('#/list');
 }
-$search.addEventListener('input', () => { closeCalendarModal(); closeTorahModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
-document.getElementById('write').onclick = () => { closeCalendarModal(); closeTorahModal(); startCompose(); };
+$search.addEventListener('input', () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
+document.getElementById('write').onclick = () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); startCompose(); };
 document.getElementById('calendarBtn').onclick = () => openCalendar();
 document.getElementById('torahBtn').onclick = () => openTorahModal();
+document.getElementById('financeBtn').onclick = () => openFinanceModal();
 document.querySelector('.brand').addEventListener('click', async (e) => { // 제목을 누르면 ↻ 새로 불러오기 때와 같은 목록 펼침 화면 (로컬 DB 기준)
   e.preventDefault();
   closeCalendarModal();
   closeTorahModal();
+  closeFinanceModal();
   composing = false; editId = null; spreadId = null; composeDraft = null; entries = [];
   if (location.hash !== '#/list') location.hash = '#/list'; // route()가 목록을 불러와 그린다
   else await loadList();

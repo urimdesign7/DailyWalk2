@@ -1,6 +1,7 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   type User,
@@ -103,6 +104,9 @@ function formatFirebaseAuthError(err: unknown, projectId: string, fallback: stri
   }
   if (code === 'auth/operation-not-allowed' || rawMsg.includes('auth/operation-not-allowed')) {
     return `Firebase Console(${projectId})의 Authentication → Sign-in method에서 Google 로그인을 활성화해 주세요.`;
+  }
+  if (code === 'auth/user-mismatch' || rawMsg.includes('auth/user-mismatch')) {
+    return '신부의 일기 로그인 계정과 다른 Google 계정이 선택되었어요. 동일한 계정으로 다시 선택해 주세요.';
   }
   return rawMsg;
 }
@@ -338,10 +342,12 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (p === '/api/auth/firebase-google' && method === 'POST') {
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      cachedAccessToken = credential?.accessToken || null;
       cachedEntries = null;
       const st = await getAuthStatus();
-      return json({ ok: true, needsEncImport: st.needsEncImport });
+      return json({ ok: true, needsEncImport: st.needsEncImport, calendarConnected: Boolean(cachedAccessToken) });
     } catch (err) {
       const projectId = String(auth.app.options.projectId || 'infranics-200706-282501');
       const msg = formatFirebaseAuthError(err, projectId, 'Google 로그인에 실패했어요.');
@@ -446,27 +452,22 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       selectAccount = false;
     }
     try {
-      if (calendarAuth !== auth && calendarAuth.currentUser) {
-        const prevCalEmail = getUserEmail(calendarAuth.currentUser);
-        if (diaryEmail && prevCalEmail && prevCalEmail.toLowerCase() !== diaryEmail.toLowerCase()) {
-          await signOut(calendarAuth).catch(() => {});
-        }
+      const params: Record<string, string> = {};
+      if (selectAccount) {
+        params.prompt = 'select_account consent';
       }
-      const params: Record<string, string> = {
-        prompt: selectAccount ? 'select_account consent' : 'consent',
-      };
       if (diaryEmail) {
         params.login_hint = diaryEmail;
       }
       calendarProvider.setCustomParameters(params);
 
-      const result = await signInWithPopup(calendarAuth, calendarProvider);
+      const result =
+        calendarAuth === auth
+          ? await reauthenticateWithPopup(user, calendarProvider)
+          : await signInWithPopup(calendarAuth, calendarProvider);
       const resultEmail = getUserEmail(result.user);
       if (diaryEmail && resultEmail && resultEmail.toLowerCase() !== diaryEmail.toLowerCase()) {
         cachedAccessToken = null;
-        if (calendarAuth !== auth) {
-          await signOut(calendarAuth).catch(() => {});
-        }
         return json(
           {
             mismatch: true,
@@ -484,15 +485,52 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       cachedAccessToken = credential.accessToken;
       return json({ ok: true, calendarEmail: resultEmail || diaryEmail });
     } catch (err) {
-      const projectId = String(calendarAuth.app.options.projectId || 'gen-lang-client-0762057165');
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      if (code === 'auth/user-mismatch') {
+        return json(
+          {
+            mismatch: true,
+            expectedEmail: diaryEmail,
+            error: diaryEmail
+              ? `신부의 일기 계정(${diaryEmail})과 다른 계정이 선택되었어요. ${diaryEmail} 계정으로 다시 연결해 주세요.`
+              : '신부의 일기 로그인 계정과 다른 계정이 선택되었어요. 동일한 계정으로 다시 연결해 주세요.',
+          },
+          409
+        );
+      }
+      const projectId = String(calendarAuth.app.options.projectId || 'infranics-200706-282501');
       const msg = formatFirebaseAuthError(err, projectId, 'Google Calendar 연결에 실패했어요.');
       return json({ error: msg }, 400);
     }
   }
 
+  const isApiNotEnabledError = (status: number, errJson: { error?: { message?: string; errors?: Array<{ reason?: string }> } }) => {
+    if (status !== 403) return false;
+    const msg = String(errJson.error?.message || '').toLowerCase();
+    const reasons = (errJson.error?.errors || []).map((x) => String(x.reason || '').toLowerCase());
+    return (
+      reasons.some((r) => r.includes('accessnotconfigured')) ||
+      msg.includes('has not been used in project') ||
+      msg.includes('is disabled')
+    );
+  };
+
+  const formatCalendarApiError = (
+    status: number,
+    errJson: { error?: { message?: string; errors?: Array<{ reason?: string }> } },
+    fallback: string
+  ) => {
+    if (isApiNotEnabledError(status, errJson)) {
+      const projectId = String(calendarAuth.app.options.projectId || 'infranics-200706-282501');
+      return `Google Calendar API가 프로젝트(${projectId})에서 활성화되지 않았어요. Google Cloud Console → API 및 서비스 → 라이브러리에서 "Google Calendar API"를 사용 설정해 주세요.`;
+    }
+    return errJson.error?.message || `${fallback} (HTTP ${status})`;
+  };
+
   const isScopeOrAuthError = (status: number, errJson: { error?: { message?: string; errors?: Array<{ reason?: string }> } }) => {
     if (status === 401) return true;
     if (status !== 403) return false;
+    if (isApiNotEnabledError(status, errJson)) return false;
     const msg = String(errJson.error?.message || '').toLowerCase();
     const reasons = (errJson.error?.errors || []).map((x) => String(x.reason || '').toLowerCase());
     return (
@@ -547,7 +585,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
         });
       }
       return json(
-        { error: errData.error?.message || `Google 일정을 불러오지 못했어요. (HTTP ${res.status})` },
+        { error: formatCalendarApiError(res.status, errData, 'Google 일정을 불러오지 못했어요.') },
         res.status
       );
     }
@@ -666,7 +704,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
           error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
         });
       }
-      return json({ error: errData.error?.message || `일정을 추가하지 못했어요. (HTTP ${res.status})` }, res.status);
+      return json({ error: formatCalendarApiError(res.status, errData, '일정을 추가하지 못했어요.') }, res.status);
     }
     const created = await res.json().catch(() => ({}));
     return json({ ok: true, event: created }, 201);
@@ -700,7 +738,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
           error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
         });
       }
-      return json({ error: errData.error?.message || `일정을 수정하지 못했어요. (HTTP ${res.status})` }, res.status);
+      return json({ error: formatCalendarApiError(res.status, errData, '일정을 수정하지 못했어요.') }, res.status);
     }
     const updated = await res.json().catch(() => ({}));
     return json({ ok: true, event: updated });
@@ -727,7 +765,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
           error: 'Google Calendar 편집 권한이 필요하거나 만료되었어요. 다시 연결해 주세요.',
         });
       }
-      return json({ error: errData.error?.message || `일정을 삭제하지 못했어요. (HTTP ${res.status})` }, res.status);
+      return json({ error: formatCalendarApiError(res.status, errData, '일정을 삭제하지 못했어요.') }, res.status);
     }
     return json({ ok: true });
   }
