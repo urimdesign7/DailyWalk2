@@ -116,18 +116,31 @@ function getUserEmail(u: User | null | undefined): string {
   const p = u.providerData?.find((item) => item?.email);
   return p?.email || '';
 }
-let authReadyPromise: Promise<User | null> | null = null;
-function waitForInitialAuth(): Promise<User | null> {
+let authInitialized = false;
+let authReadyPromise: Promise<void> | null = null;
+function waitForAuthReady(): Promise<void> {
+  if (authInitialized) return Promise.resolve();
   if (!authReadyPromise) {
-    authReadyPromise = new Promise((resolve) => {
-      const unsub = onAuthStateChanged(auth, (user) => {
-        unsub();
-        resolve(user);
-      });
-    });
+    authReadyPromise =
+      typeof auth.authStateReady === 'function'
+        ? auth.authStateReady().then(() => {
+            authInitialized = true;
+          })
+        : new Promise<void>((resolve) => {
+            const unsub = onAuthStateChanged(auth, () => {
+              unsub();
+              authInitialized = true;
+              resolve();
+            });
+          });
   }
   return authReadyPromise;
 }
+async function getCurrentUser(): Promise<User | null> {
+  await waitForAuthReady();
+  return auth.currentUser;
+}
+let ensuredMetaUid: string | null = null;
 
 function sanitizeBlocks(list: unknown, depth = 0): DiaryBlock[] {
   if (!Array.isArray(list) || depth > 20) return [];
@@ -218,6 +231,7 @@ async function ensureUserMeta(uid: string): Promise<{ migratedFromEnc: boolean }
     handleFirestoreError(err, OperationType.GET, userPath);
   }
   if (snap.exists()) {
+    ensuredMetaUid = uid;
     const data = snap.data();
     return { migratedFromEnc: Boolean(data?.migratedFromEnc) };
   }
@@ -231,6 +245,7 @@ async function ensureUserMeta(uid: string): Promise<{ migratedFromEnc: boolean }
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, userPath);
   }
+  ensuredMetaUid = uid;
   return { migratedFromEnc: false };
 }
 
@@ -281,7 +296,7 @@ async function decryptDataEnc(password: string): Promise<{ entries?: unknown[]; 
 }
 
 async function getAuthStatus() {
-  const user = auth.currentUser ?? (await waitForInitialAuth());
+  const user = await getCurrentUser();
   if (!user) {
     return { setup: true, authed: false, firebaseGoogle: true, needsEncImport: false, email: '', allowed: '' };
   }
@@ -356,7 +371,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   }
 
   if (p === '/api/auth/login' && method === 'POST') {
-    const user = auth.currentUser;
+    const user = await getCurrentUser();
     if (!user) return json({ error: '먼저 Google 계정으로 로그인해 주세요.' }, 401);
     const pw = String((JSON.parse(String(opts.body || '{}')) as { password?: string }).password || '');
     try {
@@ -415,7 +430,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   }
 
   if (p === '/api/auth/skip-import' && method === 'POST') {
-    const user = auth.currentUser;
+    const user = await getCurrentUser();
     if (!user) return json({ error: '로그인이 필요해요.' }, 401);
     await ensureUserMeta(user.uid);
     try {
@@ -432,6 +447,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   if (p === '/api/auth/logout') {
     cachedEntries = null;
     cachedAccessToken = null;
+    ensuredMetaUid = null;
     await signOut(auth);
     if (calendarAuth !== auth) {
       await signOut(calendarAuth).catch(() => {});
@@ -439,8 +455,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
     return json({ ok: true });
   }
 
-  const user = auth.currentUser ?? (await waitForInitialAuth());
-  if (!user) return json({ error: '로그인이 필요해요.' }, 401);
+  const user = await getCurrentUser();
+  if (!user) return json({ error: '로그인 세션이 만료되었어요. 다시 로그인해 주세요.' }, 401);
 
   if (p === '/api/calendar/connect' && method === 'POST') {
     const diaryEmail = getUserEmail(user);
@@ -798,7 +814,9 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   }
 
   if (p === '/api/entries' && method === 'POST') {
-    await ensureUserMeta(user.uid);
+    if (ensuredMetaUid !== user.uid) {
+      await ensureUserMeta(user.uid);
+    }
     const body = JSON.parse(String(opts.body || '{}')) as { date?: string; title?: string; label?: string; note?: string; blocks?: unknown };
     const id = crypto.randomUUID();
     const date = sanitizeDate(body.date);
@@ -930,9 +948,16 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
 export function initFirebaseDiaryApi() {
   onAuthStateChanged(auth, (user) => {
+    authInitialized = true;
     if (!user) {
       cachedAccessToken = null;
+      cachedEntries = null;
+      ensuredMetaUid = null;
       return;
+    }
+    if (ensuredMetaUid && ensuredMetaUid !== user.uid) {
+      ensuredMetaUid = null;
+      cachedEntries = null;
     }
     if (calendarAuth !== auth && calendarAuth.currentUser) {
       const diaryEmail = getUserEmail(user);

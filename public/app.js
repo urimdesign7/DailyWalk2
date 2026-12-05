@@ -3,6 +3,32 @@ const $search = document.getElementById('search');
 let entries = [];
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const friendlyErr = (e, fallback = '오류가 발생했어요.') => {
+  let msg = e?.message || fallback;
+  try {
+    const parsed = JSON.parse(msg);
+    if (parsed && parsed.error) msg = parsed.error;
+  } catch {}
+  return msg;
+};
+let recoveredCompose = null;
+function captureComposerDraft() {
+  if (!composing) return;
+  const cDate = document.getElementById('cDate');
+  const cTitle = document.getElementById('cTitle');
+  const cLabel = document.getElementById('cLabel');
+  const cNote = document.getElementById('cNote');
+  if (!cDate && !cTitle && !blocks.length) return;
+  recoveredCompose = {
+    editId,
+    date: cDate ? cDate.value : todayStr(),
+    title: cTitle ? cTitle.value : '',
+    label: cLabel ? cLabel.value : '',
+    note: cNote ? cNote.value : '',
+    blocks: JSON.parse(JSON.stringify(blocks && blocks.length ? blocks : [mk()])),
+    recovered: true,
+  };
+}
 const api = async (url, opts) => {
   const r = window.__staticApi ? await window.__staticApi(url, opts) : await fetch(url, opts);
   const txt = await r.text();
@@ -11,12 +37,16 @@ const api = async (url, opts) => {
     try { j = JSON.parse(txt); }
     catch { throw new Error(`응답을 읽지 못했어요 (HTTP ${r.status})`); }
   }
-  if (r.status === 401 && !url.startsWith('/api/auth')) { showLogin(true); throw new Error(j.error || '로그인이 필요해요.'); }
+  if (r.status === 401 && !url.startsWith('/api/auth')) {
+    captureComposerDraft();
+    showLogin(true, j.error || '로그인 세션이 만료되었어요. 다시 로그인해 주세요.');
+    throw new Error(j.error || '로그인이 필요해요.');
+  }
   if (!r.ok) throw new Error(j.error || `오류가 발생했어요 (HTTP ${r.status})`);
   return j;
 };
 /* ---------- 로그인 ---------- */
-async function showLogin(setupKnown) {
+async function showLogin(setupKnown, notice) {
   closeCalendarModal();
   closeTorahModal();
   closeFinanceModal();
@@ -24,13 +54,17 @@ async function showLogin(setupKnown) {
   entries = []; composing = false; editId = null;
   let st = { setup: true, firebaseGoogle: true };
   try { st = await api('/api/auth'); } catch (e) { st = { setup: true, firebaseGoogle: true, error: e?.message || '' }; }
+  const loginNotice = [
+    notice || st.error || '',
+    recoveredCompose ? '작성 중이던 일기는 로그인 후 그대로 복원돼요.' : '',
+  ].filter(Boolean).join(' ');
   if (st.firebaseGoogle && !st.needsEncImport) {
     $app.innerHTML = `<div class="cover">
       <div class="cover-ribbon"></div><div class="cover-emblem">🕯️</div>
       <h1>신부의 일기</h1>
       <p class="cover-sub">Google 계정으로 로그인하면 클라우드 일기장이 열려요</p>
       <button class="cover-btn" id="googleSignInBtn" type="button">Google 계정으로 로그인</button>
-      <div class="cover-err" id="loginErr">${esc(st.error || '')}</div>
+      <div class="cover-err" id="loginErr">${esc(loginNotice)}</div>
     </div>`;
     const gBtn = document.getElementById('googleSignInBtn');
     const errEl = document.getElementById('loginErr');
@@ -160,24 +194,26 @@ function showGoogleLogin(st) {
   document.head.appendChild(s);
 }
 async function logout() {
+  recoveredCompose = null;
   try { window.google?.accounts?.id?.disableAutoSelect(); } catch {}
   await (window.__staticApi ? window.__staticApi('/api/auth/logout', { method: 'POST' }) : fetch('/api/auth/logout', { method: 'POST' }));
   location.hash = '#/'; showLogin();
 }
 const fmtDate = (d) => { const x = new Date(d); return isNaN(x) ? '' : x.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }); };
 const showErr = (e) => {
-  let msg = e?.message || '오류가 발생했어요.';
-  try {
-    const parsed = JSON.parse(msg);
-    if (parsed && parsed.error) msg = parsed.error;
-  } catch {}
-  $app.innerHTML = `<div class="msg err">${esc(msg)}</div>`;
+  $app.innerHTML = `<div class="msg err">${esc(friendlyErr(e))}</div>`;
 };
 
 /* ---------- 목록 ---------- */
 async function loadList(refresh) {
   $app.innerHTML = '<div class="msg">일기를 불러오는 중…</div>';
   try { entries = await api('/api/entries' + (refresh ? '?refresh=1' : '')); } catch (e) { return showErr(e); }
+  if (recoveredCompose) {
+    composing = true;
+    editId = recoveredCompose.editId || null;
+    composeDraft = recoveredCompose;
+    recoveredCompose = null;
+  }
   renderList();
 }
 let spreadId = null; // 왼쪽 쪽에 펼쳐진 일기
@@ -208,7 +244,15 @@ function searchMatcher(q) {
 function renderList(keepPage) {
   const q = $search.value.trim().toLowerCase();
   const list = entries.filter(searchMatcher(q));
-  if (!list.length) { $app.innerHTML = '<div class="msg">일기가 없어요.</div>'; return; }
+  if (!list.length) {
+    if (composing) {
+      $app.innerHTML = '<div class="spread"><aside class="leftpage" id="leftpage"></aside><section class="rightpage"><div class="msg">아직 작성된 일기가 없어요.</div></section></div>';
+      fillLeftPage();
+      return;
+    }
+    $app.innerHTML = '<div class="msg">일기가 없어요.</div>';
+    return;
+  }
   if (q !== lastQ) { lastQ = q; listPage = 0; }
   const pages = Math.ceil(list.length / PAGE_SIZE);
   if (keepPage === 'current') { const i = list.findIndex(e => e.id === curId); if (i >= 0) listPage = Math.floor(i / PAGE_SIZE); }
@@ -806,21 +850,25 @@ async function mountComposer(box) {
   curId = null; focusPath = null; blocks = [mk()];
   const ed = editId && entries.find(x => x.id === editId);
   if (editId && !ed) { composing = false; editId = null; }
-  const draft = !ed ? composeDraft : null;
+  const draft = composeDraft;
   composeDraft = null;
-  if (ed) {
+  if (draft && Array.isArray(draft.blocks) && draft.blocks.length) {
+    blocks = draft.blocks;
+  } else if (ed) {
     try { const data = await api('/api/entries/' + ed.id); blocks = data.blocks.length ? data.blocks : [mk()]; }
-    catch (err) { box.innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; return; }
+    catch (err) { box.innerHTML = '<div class="msg err">' + esc(friendlyErr(err)) + '</div>'; return; }
   }
-  const initDate = ed ? String(ed.date).slice(0, 10) : (draft?.date || todayStr());
-  const initTitle = ed ? ed.title : (draft?.title || '');
-  box.innerHTML = '<div class="composer-head"><b>' + (ed ? '✏️ 일기 수정' : '✏️ 새 일기') + '</b><span class="status" id="status"></span></div>'
+  const initDate = draft?.date ?? (ed ? String(ed.date).slice(0, 10) : todayStr());
+  const initTitle = draft?.title ?? (ed ? ed.title : '');
+  const initLabel = draft?.label ?? (ed ? (ed.label || '') : '');
+  const initNote = draft?.note ?? (ed ? (ed.note || '') : '');
+  box.innerHTML = '<div class="composer-head"><b>' + (ed ? '✏️ 일기 수정' : '✏️ 새 일기') + '</b><span class="status" id="status">' + (draft?.recovered ? '작성 중이던 일기를 복원했어요. 저장 버튼을 눌러 주세요.' : '') + '</span></div>'
     + '<div class="crow">'
     + '<div class="cfield cfield-date"><label>일자</label><input type="date" id="cDate" value="' + esc(initDate) + '"></div>'
-    + '<div class="cfield cfield-label"><label>월·절기</label><input type="text" id="cLabel" placeholder="예: 키슬레브월 1일" maxlength="100" value="' + esc(ed ? (ed.label || '') : '') + '"></div>'
+    + '<div class="cfield cfield-label"><label>월·절기</label><input type="text" id="cLabel" placeholder="예: 키슬레브월 1일" maxlength="100" value="' + esc(initLabel) + '"></div>'
     + '</div>'
     + '<div class="cfield"><label>제목</label><input type="text" id="cTitle" placeholder="제목을 입력하세요" maxlength="200" value="' + esc(initTitle) + '"></div>'
-    + '<div class="cfield"><label>메모</label><input type="text" id="cNote" placeholder="선택 메모" maxlength="200" value="' + esc(ed ? (ed.note || '') : '') + '"></div>'
+    + '<div class="cfield"><label>메모</label><input type="text" id="cNote" placeholder="선택 메모" maxlength="200" value="' + esc(initNote) + '"></div>'
     + toolbarHtml(false)
     + '<div id="editor"></div>'
     + '<div class="cactions"><button class="btn primary" id="cSave">저장</button><button class="btn" id="cCancel">취소</button></div>';
@@ -850,7 +898,10 @@ async function mountComposer(box) {
       entries.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || 0) - (a.created || 0));
       composing = false; spreadId = entry.id; curId = entry.id;
       renderList('current');
-    } catch (err) { document.getElementById('status').textContent = '저장 실패: ' + err.message; }
+    } catch (err) {
+      const s = document.getElementById('status');
+      if (s) s.textContent = '저장 실패: ' + friendlyErr(err);
+    }
   };
 }
 
@@ -1087,7 +1138,7 @@ async function doSave() {
   try {
     await api('/api/entries/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: snapshot });
     const s = document.getElementById('status'); if (s && id === curId) s.textContent = '저장됨 ✓';
-  } catch (e) { const s = document.getElementById('status'); if (s) s.textContent = '저장 실패: ' + e.message; }
+  } catch (e) { const s = document.getElementById('status'); if (s) s.textContent = '저장 실패: ' + friendlyErr(e); }
 }
 function flushSave() { clearTimeout(saveTimer); doSave(); } // 장을 넘기기 전에 바로 저장
 function changed() {
