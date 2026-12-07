@@ -439,6 +439,8 @@ const TEXT_COLORS = [
 function toolbarHtml(withStatus) {
   const swatches = TEXT_COLORS.map(([c, label]) => '<button type="button" class="cswatch' + (c === '' ? ' on' : '') + '" data-c="' + c + '" title="글자 색: ' + label + '" aria-label="글자 색: ' + label + '"></button>').join('');
   return '<div class="toolbar">'
+    + '<button type="button" class="tundo" data-undo="1" title="실행 취소 (Ctrl+Z)" aria-label="실행 취소" disabled>↶</button>'
+    + '<span class="tsep" aria-hidden="true"></span>'
     + '<button type="button" data-t="p">본문</button><button type="button" data-t="todo">☑ 체크박스</button><button type="button" data-t="toggle">▸ 토글</button><button type="button" data-t="ul">• 점 목록</button><button type="button" data-t="ol">1. 숫자 목록</button><button type="button" data-t="h2">제목</button>'
     + '<span class="tsep" aria-hidden="true"></span>'
     + '<button type="button" class="tbold" data-bold="1" title="글자 굵게 (Ctrl+B)" aria-label="글자 굵게" aria-pressed="false"><b>B</b> 굵게</button>'
@@ -667,6 +669,7 @@ function syncToolbarState() {
     btn.classList.toggle('on', fmt.strike);
     btn.setAttribute('aria-pressed', fmt.strike ? 'true' : 'false');
   });
+  syncHistoryButtons();
 }
 function getTargetSelection(targetPath, ed) {
   const pathKey = targetPath.join('.');
@@ -677,9 +680,11 @@ function getTargetSelection(targetPath, ed) {
   }
   return null;
 }
-function applyBlockColor(color, autoSave) {
+function applyBlockColor(color, autoSave, deferHistory) {
   const targetPath = focusPath || (blocks.length ? [0] : null);
   if (!targetPath) return;
+  if (!deferHistory) flushTypingHistory();
+  const beforeSel = captureEditorSel();
   focusPath = targetPath;
   const b = getBlock(targetPath);
   if (!b) return;
@@ -711,12 +716,15 @@ function applyBlockColor(color, autoSave) {
       if (hadFocus && off) setEdSelectionOffsets(ed, off.start, off.end);
     }
   }
+  if (deferHistory) scheduleTypingHistory(); else commitHistory(beforeSel);
   syncToolbarState();
   if (autoSave) changed();
 }
 function toggleBlockFlag(key, autoSave) {
   const targetPath = focusPath || (blocks.length ? [0] : null);
   if (!targetPath) return;
+  flushTypingHistory();
+  const beforeSel = captureEditorSel();
   focusPath = targetPath;
   const b = getBlock(targetPath);
   if (!b) return;
@@ -748,6 +756,7 @@ function toggleBlockFlag(key, autoSave) {
       if (hadFocus && off) setEdSelectionOffsets(ed, off.start, off.end);
     }
   }
+  commitHistory(beforeSel);
   syncToolbarState();
   if (autoSave) changed();
 }
@@ -757,15 +766,24 @@ function bindToolbar(tb, autoSave) {
   if (!tb) return;
   tb.addEventListener('mousedown', (ev) => {
     saveEditorSelection();
+    const undoBtn = ev.target.closest('[data-undo]');
+    if (undoBtn) {
+      ev.preventDefault();
+      undoEditor();
+      return;
+    }
     const typeBtn = ev.target.closest('[data-t]');
     if (typeBtn) {
       ev.preventDefault();
       const targetPath = focusPath || (blocks.length ? [0] : null);
       if (!targetPath) return;
+      flushTypingHistory();
+      const beforeSel = captureEditorSel();
       focusPath = targetPath;
       const b = getBlock(targetPath);
       const t = typeBtn.dataset.t;
       b.type = t; if (t === 'toggle' && b.open === undefined) b.open = true;
+      commitHistory(beforeSel);
       if (autoSave) changed();
       render(targetPath);
       return;
@@ -785,14 +803,14 @@ function bindToolbar(tb, autoSave) {
     const colorBtn = ev.target.closest('[data-c]');
     if (colorBtn) {
       ev.preventDefault();
-      applyBlockColor(colorBtn.dataset.c || '', autoSave);
+      applyBlockColor(colorBtn.dataset.c || '', autoSave, false);
     }
   });
   const pick = tb.querySelector('.cpick-in');
   if (pick) {
-    pick.addEventListener('mousedown', saveEditorSelection);
-    pick.addEventListener('input', () => applyBlockColor(pick.value, autoSave));
-    pick.addEventListener('change', () => applyBlockColor(pick.value, autoSave));
+    pick.addEventListener('mousedown', () => { saveEditorSelection(); flushTypingHistory(); });
+    pick.addEventListener('input', () => applyBlockColor(pick.value, autoSave, true));
+    pick.addEventListener('change', () => applyBlockColor(pick.value, autoSave, false));
   }
 }
 async function fillLeftPage(turn) {
@@ -810,9 +828,10 @@ async function fillLeftPage(turn) {
     // 왼쪽 쪽에서 바로 편집: 같은 편집기를 이 자리에 붙인다
     curId = e.id; focusPath = null;
     blocks = data.blocks.length ? data.blocks : [mk()];
+    resetHistory();
     box.innerHTML = '<div class="date">' + esc(fmtDate(e.date)) + '</div><h2 class="ltitle">' + esc(e.title || '(제목 없음)') + '</h2><div class="label">' + esc(e.label) + (e.note ? ' · ' + esc(e.note) : '') + '</div>'
       + toolbarHtml(true)
-      + '<div id="editor"></div><div class="hint">Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>';
+      + '<div id="editor"></div><div class="hint">Ctrl+Z 실행 취소 · Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>';
     bindToolbar(box.querySelector('.toolbar'), true);
     render();
   } catch (err) { box.innerHTML = '<div class="msg err">' + esc(err.message) + '</div>'; }
@@ -873,6 +892,7 @@ async function mountComposer(box) {
     + '<div id="editor"></div>'
     + '<div class="cactions"><button class="btn primary" id="cSave">저장</button><button class="btn" id="cCancel">취소</button></div>';
   bindToolbar(box.querySelector('.toolbar'), false);
+  resetHistory();
   render();
   document.getElementById('cTitle').focus();
   document.getElementById('cCancel').onclick = () => { composing = false; editId = null; renderList('current'); };
@@ -911,6 +931,123 @@ const mk = (type = 'p', text = '') => ({ type, text, checked: false, open: type 
 const getList = (path) => path.slice(0, -1).reduce((l, i) => l[i].children, blocks);
 const getBlock = (path) => getList(path)[path[path.length - 1]];
 
+/* ---------- 실행 취소 / 다시 실행 (Ctrl+Z / Ctrl+Y) ---------- */
+let undoStack = [], redoStack = [], historyCur = null, historyTimer = 0;
+const MAX_HISTORY = 120;
+function captureEditorSel() {
+  const act = document.activeElement;
+  if (act && act.classList?.contains('blk-ed') && act.dataset.path) {
+    const off = getEdSelectionOffsets(act);
+    if (off) return { path: act.dataset.path.split('.').map(Number), start: off.start, end: off.end };
+  }
+  if (lastEdSel) return { path: [...lastEdSel.path], start: lastEdSel.start, end: lastEdSel.end };
+  if (focusPath) return { path: [...focusPath], start: 0, end: 0 };
+  return null;
+}
+function canUndo() {
+  if (undoStack.length > 0) return true;
+  return Boolean(historyCur && JSON.stringify(blocks) !== historyCur.blocksJson);
+}
+function syncHistoryButtons() {
+  const enabled = canUndo();
+  document.querySelectorAll('.toolbar .tundo').forEach(btn => { btn.disabled = !enabled; });
+}
+function resetHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = 0;
+  undoStack = [];
+  redoStack = [];
+  historyCur = { blocksJson: JSON.stringify(blocks), sel: null };
+  syncHistoryButtons();
+}
+function updateHistorySelIfClean() {
+  if (!historyCur || historyTimer) return;
+  if (JSON.stringify(blocks) === historyCur.blocksJson) {
+    const sel = captureEditorSel();
+    if (sel) historyCur.sel = sel;
+  }
+}
+function commitHistory(selBefore) {
+  clearTimeout(historyTimer);
+  historyTimer = 0;
+  const nextJson = JSON.stringify(blocks);
+  if (!historyCur) {
+    historyCur = { blocksJson: nextJson, sel: captureEditorSel() };
+    syncHistoryButtons();
+    return;
+  }
+  if (nextJson === historyCur.blocksJson) {
+    syncHistoryButtons();
+    return;
+  }
+  undoStack.push({
+    blocksJson: historyCur.blocksJson,
+    sel: selBefore !== undefined ? selBefore : historyCur.sel,
+  });
+  if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  redoStack = [];
+  historyCur = { blocksJson: nextJson, sel: captureEditorSel() };
+  syncHistoryButtons();
+}
+function flushTypingHistory() {
+  if (historyTimer || (historyCur && JSON.stringify(blocks) !== historyCur.blocksJson)) {
+    commitHistory();
+  }
+}
+function scheduleTypingHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => commitHistory(), 450);
+  syncHistoryButtons();
+}
+function restoreEditorSelection(sel) {
+  if (!sel || !sel.path) {
+    if (blocks.length) focusAt([0], true);
+    return;
+  }
+  const ed = getEdElement(sel.path);
+  if (!ed) {
+    if (blocks.length) focusAt([0], true);
+    return;
+  }
+  const b = getBlock(sel.path);
+  const len = (b?.text || '').length;
+  const start = Math.max(0, Math.min(len, sel.start ?? len));
+  const end = Math.max(start, Math.min(len, sel.end ?? start));
+  focusPath = sel.path;
+  ed.focus();
+  setEdSelectionOffsets(ed, start, end);
+  saveEditorSelection();
+  syncToolbarState();
+}
+function undoEditor() {
+  commitHistory();
+  if (!undoStack.length) { syncHistoryButtons(); return false; }
+  const prev = undoStack.pop();
+  redoStack.push(historyCur || { blocksJson: JSON.stringify(blocks), sel: captureEditorSel() });
+  historyCur = prev;
+  blocks = JSON.parse(prev.blocksJson);
+  if (!blocks.length) blocks = [mk()];
+  render();
+  restoreEditorSelection(prev.sel);
+  changed();
+  syncHistoryButtons();
+  return true;
+}
+function redoEditor() {
+  flushTypingHistory();
+  if (!redoStack.length) { syncHistoryButtons(); return false; }
+  const next = redoStack.pop();
+  undoStack.push(historyCur || { blocksJson: JSON.stringify(blocks), sel: captureEditorSel() });
+  historyCur = next;
+  blocks = JSON.parse(next.blocksJson);
+  if (!blocks.length) blocks = [mk()];
+  render();
+  restoreEditorSelection(next.sel);
+  changed();
+  syncHistoryButtons();
+  return true;
+}
+
 let turnDir = null; // 'next'(최신 쪽으로) | 'prev'(과거 쪽으로) — 넘기는 방향
 async function openEntry(id) {
   const dir = turnDir; turnDir = null;
@@ -940,11 +1077,12 @@ async function openEntry(id) {
     <div class="paper">
       ${toolbarHtml(true)}
       <div id="editor"></div>
-      <div class="hint">Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>
+      <div class="hint">Ctrl+Z 실행 취소 · Enter 새 줄 · Tab 들여쓰기 / Shift+Tab 내어쓰기 · 줄 시작에 <code>- </code> 점, <code>1. </code> 숫자, <code>[] </code> 체크박스, <code>&gt; </code> 토글</div>
     </div></div>`;
   document.getElementById('goOlder').onclick = () => turnTo(older, 'prev');
   document.getElementById('goNewer').onclick = () => turnTo(newer, 'next');
   bindToolbar(document.querySelector('.toolbar'), true);
+  resetHistory();
   render();
 }
 
@@ -967,13 +1105,13 @@ function renderList2(list, base) {
     const gut = document.createElement('div'); gut.className = 'gut';
     if (b.type === 'todo') {
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = b.checked;
-      cb.onchange = () => { b.checked = cb.checked; row.classList.toggle('done', cb.checked); changed(); };
+      cb.onchange = () => { flushTypingHistory(); const beforeSel = captureEditorSel(); b.checked = cb.checked; row.classList.toggle('done', cb.checked); commitHistory(beforeSel); changed(); };
       gut.appendChild(cb);
     } else if (b.type === 'ul') gut.textContent = '•';
     else if (b.type === 'ol') { gut.className = 'gut num'; gut.textContent = n + '.'; }
     else if (b.type === 'toggle') {
       gut.className = 'gut tog' + (b.open ? ' open' : ''); gut.textContent = '▶';
-      gut.onclick = () => { b.open = !b.open; changed(); render(); };
+      gut.onclick = () => { flushTypingHistory(); const beforeSel = captureEditorSel(); b.open = !b.open; commitHistory(beforeSel); changed(); render(); };
     }
     const ed = document.createElement('div');
     ed.className = 'blk-ed';
@@ -992,6 +1130,8 @@ function renderList2(list, base) {
       ev.preventDefault();
       const txt = (ev.clipboardData || window.clipboardData)?.getData('text/plain') || '';
       if (!txt) return;
+      flushTypingHistory();
+      const beforeSel = captureEditorSel();
       if (!document.execCommand('insertText', false, txt)) {
         const sel = window.getSelection();
         if (sel && sel.rangeCount) {
@@ -1006,11 +1146,18 @@ function renderList2(list, base) {
         }
       }
       syncBlockFromDom(ed, b, false);
+      commitHistory(beforeSel);
       changed();
     });
-    ed.addEventListener('focus', () => { focusPath = path; saveEditorSelection(); syncToolbarState(); });
-    ed.addEventListener('mouseup', () => { saveEditorSelection(); syncToolbarState(); });
-    ed.addEventListener('keyup', () => { saveEditorSelection(); syncToolbarState(); });
+    ed.addEventListener('focus', () => {
+      if (focusPath && focusPath.join('.') !== path.join('.')) flushTypingHistory();
+      focusPath = path;
+      saveEditorSelection();
+      updateHistorySelIfClean();
+      syncToolbarState();
+    });
+    ed.addEventListener('mouseup', () => { saveEditorSelection(); updateHistorySelIfClean(); syncToolbarState(); });
+    ed.addEventListener('keyup', () => { saveEditorSelection(); updateHistorySelIfClean(); syncToolbarState(); });
     row.append(gut, ed);
     wrap.appendChild(row);
     if (b.children.length && (b.type !== 'toggle' || b.open)) {
@@ -1027,6 +1174,7 @@ function focusAt(path, end = true) {
   const p = end ? len : 0;
   setEdSelectionOffsets(ed, p, p);
   saveEditorSelection();
+  updateHistorySelIfClean();
   syncToolbarState();
 }
 const SHORTCUTS = [[/^(?:-|\*|•) /, 'ul'], [/^\d+[.)] /, 'ol'], [/^\[ ?\] /, 'todo'], [/^> /, 'toggle']];
@@ -1040,23 +1188,45 @@ function handleInput(ed, path, composingIme) {
         const m = b.text.match(re);
         if (m) trimBlockPrefix(b, m[0].length);
         if (t === 'toggle') b.open = true;
+        commitHistory();
         changed();
         return render(path);
       }
     }
   }
+  if (!composingIme) scheduleTypingHistory();
+  else syncHistoryButtons();
   changed();
 }
 function handleKey(ev, ed, path) {
   const b = getBlock(path), list = getList(path), idx = path[path.length - 1];
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+    const k = ev.key.toLowerCase();
+    const isZ = k === 'z' || ev.code === 'KeyZ';
+    const isY = k === 'y' || ev.code === 'KeyY';
+    if (isZ && !ev.shiftKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      syncBlockFromDom(ed, b, false);
+      undoEditor();
+      return;
+    }
+    if ((isZ && ev.shiftKey) || (isY && !ev.shiftKey)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      syncBlockFromDom(ed, b, false);
+      redoEditor();
+      return;
+    }
+  }
   if (ev.isComposing) return; // 한글 조합 중에는 무시
-  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'b') {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')) {
     ev.preventDefault();
     focusPath = path;
     toggleBlockBold(!composing);
     return;
   }
-  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'x') {
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && (ev.key.toLowerCase() === 'x' || ev.code === 'KeyX')) {
     ev.preventDefault();
     focusPath = path;
     toggleBlockStrike(!composing);
@@ -1064,6 +1234,8 @@ function handleKey(ev, ed, path) {
   }
   if (ev.key === 'Enter' && ev.shiftKey) {
     ev.preventDefault();
+    flushTypingHistory();
+    const beforeSel = captureEditorSel();
     const sel = window.getSelection();
     if (sel && sel.rangeCount) {
       const r = sel.getRangeAt(0);
@@ -1076,6 +1248,7 @@ function handleKey(ev, ed, path) {
         sel.removeAllRanges();
         sel.addRange(r);
         syncBlockFromDom(ed, b, false);
+        commitHistory(beforeSel);
         changed();
       }
     }
@@ -1084,28 +1257,39 @@ function handleKey(ev, ed, path) {
   const off = getEdSelectionOffsets(ed) || { start: 0, end: 0 };
   if (ev.key === 'Enter' && !ev.shiftKey) {
     ev.preventDefault();
+    flushTypingHistory();
+    const beforeSel = captureEditorSel();
     if (!b.text && b.type !== 'p') { // 빈 줄에서 Enter → 목록 끝내기(본문으로)
       if (path.length > 1) return outdent(path);
-      b.type = 'p'; changed(); return render(path);
+      b.type = 'p'; commitHistory(beforeSel); changed(); return render(path);
     }
     const nt = ['todo', 'ul', 'ol'].includes(b.type) ? b.type : 'p';
     const nb = mk(nt);
     if (b.color) nb.color = b.color;
-    if (b.type === 'toggle' && b.open) { b.children.unshift(mk('p')); changed(); return render([...path, 0]); }
-    list.splice(idx + 1, 0, nb); changed(); render([...path.slice(0, -1), idx + 1]);
+    if (b.type === 'toggle' && b.open) { b.children.unshift(mk('p')); commitHistory(beforeSel); changed(); return render([...path, 0]); }
+    list.splice(idx + 1, 0, nb); commitHistory(beforeSel); changed(); render([...path.slice(0, -1), idx + 1]);
   } else if (ev.key === 'Tab') {
     ev.preventDefault();
     if (ev.shiftKey) return outdent(path);
     if (!idx) return;
+    flushTypingHistory();
+    const beforeSel = captureEditorSel();
     const prev = list[idx - 1]; list.splice(idx, 1); prev.children.push(b);
     if (prev.type === 'toggle') prev.open = true;
+    commitHistory(beforeSel);
     changed(); render([...path.slice(0, -1), idx - 1, prev.children.length - 1]);
   } else if (ev.key === 'Backspace' && off.start === 0 && off.end === 0) {
-    if (b.type !== 'p') { ev.preventDefault(); b.type = 'p'; changed(); render(path); }
-    else if (!b.text && (list.length > 1 || path.length > 1)) {
+    if (b.type !== 'p') {
+      ev.preventDefault();
+      flushTypingHistory();
+      const beforeSel = captureEditorSel();
+      b.type = 'p'; commitHistory(beforeSel); changed(); render(path);
+    } else if (!b.text && (list.length > 1 || path.length > 1)) {
       ev.preventDefault();
       if (b.children.length) return;
-      list.splice(idx, 1); changed();
+      flushTypingHistory();
+      const beforeSel = captureEditorSel();
+      list.splice(idx, 1); commitHistory(beforeSel); changed();
       const target = idx > 0 ? lastDescendant([...path.slice(0, -1), idx - 1]) : path.slice(0, -1);
       render(target.length ? target : [0]);
     }
@@ -1123,12 +1307,31 @@ function lastDescendant(path) {
 }
 function outdent(path) {
   if (path.length < 2) return;
+  flushTypingHistory();
+  const beforeSel = captureEditorSel();
   const list = getList(path), idx = path[path.length - 1], parentPath = path.slice(0, -1);
   const [b] = list.splice(idx, 1);
   const pl = getList(parentPath), pi = parentPath[parentPath.length - 1];
   pl.splice(pi + 1, 0, b);
+  commitHistory(beforeSel);
   changed(); render([...parentPath.slice(0, -1), pi + 1]);
 }
+document.addEventListener('keydown', (ev) => {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+  if (!document.getElementById('editor') || document.body.classList.contains('locked') || document.body.classList.contains('modal-open')) return;
+  const t = ev.target?.tagName;
+  if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return;
+  const k = ev.key.toLowerCase();
+  const isZ = k === 'z' || ev.code === 'KeyZ';
+  const isY = k === 'y' || ev.code === 'KeyY';
+  if (isZ && !ev.shiftKey) {
+    ev.preventDefault();
+    undoEditor();
+  } else if ((isZ && ev.shiftKey) || (isY && !ev.shiftKey)) {
+    ev.preventDefault();
+    redoEditor();
+  }
+});
 
 /* ---------- 자동 저장 ---------- */
 let pendingSave = null;

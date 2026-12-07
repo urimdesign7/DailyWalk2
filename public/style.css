@@ -31,7 +31,8 @@ h1.title{font-size:26px;margin:2px 0 4px;line-height:1.35}
 .paper{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px 40px;min-height:300px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px;padding-bottom:12px;border-bottom:1px dashed var(--line)}
 .toolbar button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 10px;font-size:13px}
-.toolbar button:hover{background:var(--accent-soft)}
+.toolbar button:hover:not(:disabled){background:var(--accent-soft)}
+.toolbar button:disabled{opacity:.38;cursor:default}
 .toolbar button.tbold.on,.toolbar button.tstrike.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .tsep{width:1px;height:18px;background:var(--line);margin:0 2px}
 .colors{display:inline-flex;align-items:center;gap:4px}
