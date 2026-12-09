@@ -2117,13 +2117,15 @@ function renderBookmarkModal(toastMsg) {
               </span>
             </a>
             <div class="bm-acts">
-              ${canReorder ? `<span class="bm-move-group">
-                <button type="button" class="btn bm-move-btn" data-bm-act="up" data-id="${esc(b.id)}" title="위로 이동" aria-label="${esc(b.title)} 위로 이동"${idx === 0 ? ' disabled' : ''}>▲</button>
-                <button type="button" class="btn bm-move-btn" data-bm-act="down" data-id="${esc(b.id)}" title="아래로 이동" aria-label="${esc(b.title)} 아래로 이동"${idx === bookmarksCache.length - 1 ? ' disabled' : ''}>▼</button>
-              </span>` : ''}
-              <button type="button" class="btn bm-act-btn" data-bm-act="popup" data-id="${esc(b.id)}" title="앱 안 팝업으로 열기">팝업</button>
-              <button type="button" class="btn bm-act-btn" data-bm-act="edit" data-id="${esc(b.id)}">수정</button>
-              <button type="button" class="btn danger bm-act-btn" data-bm-act="del" data-id="${esc(b.id)}">삭제</button>
+              <button type="button" class="btn bm-ico-btn" data-bm-act="popup" data-id="${esc(b.id)}" title="팝업으로 열기" aria-label="${esc(b.title)} 팝업으로 열기">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+              </button>
+              <button type="button" class="btn bm-ico-btn" data-bm-act="edit" data-id="${esc(b.id)}" title="수정" aria-label="${esc(b.title)} 수정">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+              <button type="button" class="btn danger bm-ico-btn" data-bm-act="del" data-id="${esc(b.id)}" title="삭제" aria-label="${esc(b.title)} 삭제">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
             </div>
           </div>`;
         }).join('')}</div>`;
@@ -2154,7 +2156,7 @@ function renderBookmarkModal(toastMsg) {
         </div>
       </form>` : ''}
       ${listHtml}
-      ${canReorder ? '<div class="bm-order-hint">▲▼ 버튼이나 항목을 드래그해서 북마크 순서를 바꿀 수 있어요.</div>' : ''}
+      ${canReorder ? '<div class="bm-order-hint">카드를 드래그해서 북마크 순서를 바꿀 수 있어요.</div>' : ''}
     </div>
   </div>`;
 
@@ -2226,15 +2228,6 @@ function renderBookmarkModal(toastMsg) {
       const idx = bookmarksCache.findIndex((b) => b.id === id);
       if (idx === -1) return;
       const item = bookmarksCache[idx];
-      if (act === 'up' || act === 'down') {
-        const targetIdx = act === 'up' ? idx - 1 : idx + 1;
-        if (targetIdx < 0 || targetIdx >= bookmarksCache.length) return;
-        const nextList = bookmarksCache.slice();
-        const [moved] = nextList.splice(idx, 1);
-        nextList.splice(targetIdx, 0, moved);
-        applyBookmarkOrder(nextList);
-        return;
-      }
       if (act === 'popup') {
         if (bmReorderTimer || bmPendingPrevOrder) void flushBookmarkOrderSave();
         bmViewing = item;
@@ -2296,12 +2289,15 @@ function renderBookmarkModal(toastMsg) {
         ev.preventDefault();
         if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
         const rect = row.getBoundingClientRect();
-        const isTop = ev.clientY < rect.top + rect.height / 2;
+        const isTwoCol = window.innerWidth > 600;
+        const isBefore = isTwoCol
+          ? ev.clientX < rect.left + rect.width / 2
+          : ev.clientY < rect.top + rect.height / 2;
         listEl.querySelectorAll('.bm-item').forEach((el) => {
           if (el !== row) el.classList.remove('drag-over-top', 'drag-over-bottom');
         });
-        row.classList.toggle('drag-over-top', isTop);
-        row.classList.toggle('drag-over-bottom', !isTop);
+        row.classList.toggle('drag-over-top', isBefore);
+        row.classList.toggle('drag-over-bottom', !isBefore);
       });
       row.addEventListener('dragleave', () => {
         row.classList.remove('drag-over-top', 'drag-over-bottom');
@@ -2310,7 +2306,10 @@ function renderBookmarkModal(toastMsg) {
         ev.preventDefault();
         const targetId = row.dataset.bmId;
         const rect = row.getBoundingClientRect();
-        const insertBefore = ev.clientY < rect.top + rect.height / 2;
+        const isTwoCol = window.innerWidth > 600;
+        const insertBefore = isTwoCol
+          ? ev.clientX < rect.left + rect.width / 2
+          : ev.clientY < rect.top + rect.height / 2;
         const fromId = dragId || ev.dataTransfer?.getData('text/plain');
         dragId = null;
         clearDragIndicators();
