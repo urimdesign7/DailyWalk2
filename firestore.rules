@@ -108,7 +108,7 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && isValidId(entryId)
           && isOwner(userId)
-          && existing().uid == request.auth.uid
+          && (resource == null || existing().uid == request.auth.uid)
           && parentUserExists(userId);
 
         allow list: if isOwner(userId)

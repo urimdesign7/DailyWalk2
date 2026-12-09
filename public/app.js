@@ -50,8 +50,9 @@ async function showLogin(setupKnown, notice) {
   closeCalendarModal();
   closeTorahModal();
   closeFinanceModal();
+  closeBookmarkModal();
   document.body.classList.add('locked');
-  entries = []; composing = false; editId = null;
+  entries = []; bookmarksCache = []; bookmarksLoaded = false; composing = false; editId = null;
   let st = { setup: true, firebaseGoogle: true };
   try { st = await api('/api/auth'); } catch (e) { st = { setup: true, firebaseGoogle: true, error: e?.message || '' }; }
   const loginNotice = [
@@ -1414,7 +1415,7 @@ function googleSignInButtonHtml(text) {
 }
 let calEventsCache = [];
 function syncModalOpenBody() {
-  if (!document.getElementById('calModal') && !document.getElementById('torahModal') && !document.getElementById('financeModal')) {
+  if (!document.getElementById('calModal') && !document.getElementById('torahModal') && !document.getElementById('financeModal') && !document.getElementById('bookmarkModal')) {
     document.body.classList.remove('modal-open');
   }
 }
@@ -1779,6 +1780,7 @@ function renderCalendarBody(paper, monthLabel, toastMsg) {
 async function openCalendar(authNotice, toastMsg) {
   closeTorahModal();
   closeFinanceModal();
+  closeBookmarkModal();
   let backdrop = document.getElementById('calModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1893,6 +1895,7 @@ function closeTorahModal() {
 function openTorahModal() {
   closeCalendarModal();
   closeFinanceModal();
+  closeBookmarkModal();
   let backdrop = document.getElementById('torahModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1924,6 +1927,7 @@ function closeFinanceModal() {
 function openFinanceModal() {
   closeCalendarModal();
   closeTorahModal();
+  closeBookmarkModal();
   let backdrop = document.getElementById('financeModal');
   if (!backdrop) {
     backdrop = document.createElement('div');
@@ -1947,11 +1951,277 @@ function openFinanceModal() {
   </div>`;
   document.getElementById('financeClose').onclick = closeFinanceModal;
 }
+
+/* ---------- 북마크 ---------- */
+let bookmarksCache = [];
+let bookmarksLoaded = false;
+let bmEditingId = null;
+let bmFormOpen = false;
+let bmViewing = null;
+
+function closeBookmarkModal() {
+  bmEditingId = null;
+  bmViewing = null;
+  const modal = document.getElementById('bookmarkModal');
+  if (modal) modal.remove();
+  syncModalOpenBody();
+}
+function normalizeBookmarkInputUrl(raw) {
+  let s = String(raw || '').trim();
+  if (!s || s.length > 1000) return null;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) s = 'https://' + s;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+function formatBookmarkDisplayUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const path = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    return u.hostname.replace(/^www\./, '') + path;
+  } catch {
+    return rawUrl;
+  }
+}
+function showBookmarkConfirm({ title, message, confirmLabel }) {
+  return new Promise((resolve) => {
+    const modal = document.querySelector('#bookmarkModal .bm-modal');
+    if (!modal) return resolve(false);
+    const prev = modal.querySelector('.cal-confirm-overlay');
+    if (prev) prev.remove();
+    const ov = document.createElement('div');
+    ov.className = 'cal-confirm-overlay';
+    ov.innerHTML = `<div class="cal-confirm-box" role="alertdialog" aria-modal="true" aria-label="${esc(title)}">
+      <h4>${esc(title)}</h4>
+      <p>${esc(message)}</p>
+      <div class="cal-confirm-acts">
+        <button type="button" class="btn" data-ans="no">취소</button>
+        <button type="button" class="btn danger" data-ans="yes">${esc(confirmLabel)}</button>
+      </div>
+    </div>`;
+    const finish = (val) => { ov.remove(); resolve(val); };
+    ov.querySelector('[data-ans="no"]').onclick = () => finish(false);
+    ov.querySelector('[data-ans="yes"]').onclick = () => finish(true);
+    ov.onclick = (e) => { if (e.target === ov) finish(false); };
+    modal.appendChild(ov);
+    ov.querySelector('[data-ans="yes"]').focus();
+  });
+}
+function renderBookmarkModal(toastMsg) {
+  const backdrop = document.getElementById('bookmarkModal');
+  if (!backdrop) return;
+
+  if (bmViewing) {
+    backdrop.innerHTML = `<div class="cal-modal torah-modal bm-modal is-viewer" role="dialog" aria-modal="true" aria-label="${esc(bmViewing.title)}">
+      <div class="cal-modal-head">
+        <div class="bm-viewer-title">
+          <button class="btn bm-back" id="bmBackBtn" type="button">← 목록</button>
+          <b>🔖 ${esc(bmViewing.title)}</b>
+        </div>
+        <div class="torah-head-acts">
+          <a class="btn torah-ext" href="${esc(bmViewing.url)}" target="_blank" rel="noopener noreferrer">새 탭으로 열기 ↗</a>
+          <button class="btn cal-close" id="bmClose" type="button" aria-label="닫기">✕ 닫기</button>
+        </div>
+      </div>
+      <div class="torah-paper">
+        <iframe class="torah-frame" src="${esc(bmViewing.url)}" title="${esc(bmViewing.title)}"></iframe>
+      </div>
+      <div class="bm-viewer-foot">보안 정책으로 화면이 보이지 않는 사이트는 오른쪽 위 <b>새 탭으로 열기 ↗</b>를 눌러 주세요.</div>
+    </div>`;
+    document.getElementById('bmBackBtn').onclick = () => { bmViewing = null; renderBookmarkModal(); };
+    document.getElementById('bmClose').onclick = closeBookmarkModal;
+    return;
+  }
+
+  const editingItem = bmEditingId ? bookmarksCache.find((b) => b.id === bmEditingId) : null;
+  if (bmEditingId && !editingItem) bmEditingId = null;
+  const showForm = bmFormOpen || Boolean(editingItem) || (bookmarksLoaded && bookmarksCache.length === 0);
+
+  const listHtml = !bookmarksLoaded
+    ? '<div class="msg">북마크를 불러오는 중…</div>'
+    : bookmarksCache.length === 0
+      ? '<div class="bm-empty">저장된 북마크가 아직 없어요.<br>자주 방문하는 링크를 위에서 추가해 두면 언제든 바로 열 수 있어요.</div>'
+      : `<div class="bm-list">${bookmarksCache.map((b) => {
+          const initial = (b.title || formatBookmarkDisplayUrl(b.url) || '?').trim().slice(0, 1).toUpperCase();
+          return `<div class="bm-item${bmEditingId === b.id ? ' editing' : ''}" data-bm-id="${esc(b.id)}">
+            <a class="bm-link" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">
+              <span class="bm-badge" aria-hidden="true">${esc(initial)}</span>
+              <span class="bm-info">
+                <span class="bm-title">${esc(b.title)} <span class="bm-ext-ico" aria-hidden="true">↗</span></span>
+                <span class="bm-url">${esc(formatBookmarkDisplayUrl(b.url))}</span>
+              </span>
+            </a>
+            <div class="bm-acts">
+              <button type="button" class="btn bm-act-btn" data-bm-act="popup" data-id="${esc(b.id)}" title="앱 안 팝업으로 열기">팝업</button>
+              <button type="button" class="btn bm-act-btn" data-bm-act="edit" data-id="${esc(b.id)}">수정</button>
+              <button type="button" class="btn danger bm-act-btn" data-bm-act="del" data-id="${esc(b.id)}">삭제</button>
+            </div>
+          </div>`;
+        }).join('')}</div>`;
+
+  backdrop.innerHTML = `<div class="cal-modal bm-modal" role="dialog" aria-modal="true" aria-label="북마크">
+    <div class="cal-modal-head">
+      <div><b>🔖 북마크</b>${bookmarksCache.length ? `<span class="bm-count">${bookmarksCache.length}</span>` : ''}</div>
+      <div class="torah-head-acts">
+        <button class="btn primary bm-add-toggle" id="bmAddToggle" type="button">${showForm && !editingItem ? '입력 닫기' : '+ 링크 추가'}</button>
+        <button class="btn cal-close" id="bmClose" type="button" aria-label="닫기">✕ 닫기</button>
+      </div>
+    </div>
+    <div class="cal-paper bm-paper">
+      ${toastMsg ? `<div class="cal-toast">${esc(toastMsg)}</div>` : ''}
+      ${showForm ? `<form class="bm-form" id="bmForm">
+        <div class="bm-form-title">${editingItem ? '✏️ 북마크 수정' : '🔗 새 북마크 추가'}</div>
+        <div class="bm-form-grid">
+          <div class="cfield"><label for="bmTitle">이름</label><input type="text" id="bmTitle" maxlength="100" placeholder="예: 성경사전, 교회 홈페이지 (선택)" value="${esc(editingItem ? editingItem.title : '')}"></div>
+          <div class="cfield"><label for="bmUrl">링크</label><input type="text" id="bmUrl" maxlength="1000" required placeholder="https://example.com" value="${esc(editingItem ? editingItem.url : '')}"></div>
+        </div>
+        <div class="bm-form-acts">
+          <button type="submit" class="btn primary" id="bmSaveBtn">${editingItem ? '수정 저장' : '북마크 추가'}</button>
+          ${(editingItem || bookmarksCache.length > 0) ? '<button type="button" class="btn" id="bmCancelBtn">취소</button>' : ''}
+          <span class="bm-form-err" id="bmErr"></span>
+        </div>
+      </form>` : ''}
+      ${listHtml}
+    </div>
+  </div>`;
+
+  document.getElementById('bmClose').onclick = closeBookmarkModal;
+  document.getElementById('bmAddToggle').onclick = () => {
+    if (editingItem) {
+      bmEditingId = null;
+      bmFormOpen = true;
+    } else {
+      bmFormOpen = !showForm;
+    }
+    renderBookmarkModal();
+    if (bmFormOpen) document.getElementById('bmUrl')?.focus();
+  };
+
+  const form = document.getElementById('bmForm');
+  if (form) {
+    const titleIn = document.getElementById('bmTitle');
+    const urlIn = document.getElementById('bmUrl');
+    const errEl = document.getElementById('bmErr');
+    const saveBtn = document.getElementById('bmSaveBtn');
+    const cancelBtn = document.getElementById('bmCancelBtn');
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        bmEditingId = null;
+        bmFormOpen = false;
+        renderBookmarkModal();
+      };
+    }
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      errEl.textContent = '';
+      const normalized = normalizeBookmarkInputUrl(urlIn.value);
+      if (!normalized) {
+        errEl.textContent = '올바른 웹 주소(http:// 또는 https://)를 입력해 주세요.';
+        urlIn.focus();
+        return;
+      }
+      const titleVal = titleIn.value.trim();
+      saveBtn.disabled = true;
+      saveBtn.textContent = '저장 중…';
+      try {
+        const endpoint = editingItem ? '/api/bookmarks/' + encodeURIComponent(editingItem.id) : '/api/bookmarks';
+        const method = editingItem ? 'PUT' : 'POST';
+        const res = await api(endpoint, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: titleVal, url: normalized }),
+        });
+        bookmarksCache = Array.isArray(res.bookmarks) ? res.bookmarks : bookmarksCache;
+        bookmarksLoaded = true;
+        const wasEdit = Boolean(editingItem);
+        bmEditingId = null;
+        bmFormOpen = false;
+        renderBookmarkModal(wasEdit ? '북마크가 수정되었어요.' : '새 북마크가 추가되었어요.');
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = editingItem ? '수정 저장' : '북마크 추가';
+        errEl.textContent = friendlyErr(err, '북마크를 저장하지 못했어요.');
+      }
+    };
+  }
+
+  backdrop.querySelectorAll('[data-bm-act]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      const act = btn.dataset.bmAct;
+      const item = bookmarksCache.find((b) => b.id === id);
+      if (!item) return;
+      if (act === 'popup') {
+        bmViewing = item;
+        renderBookmarkModal();
+        return;
+      }
+      if (act === 'edit') {
+        bmEditingId = item.id;
+        bmFormOpen = true;
+        renderBookmarkModal();
+        document.getElementById('bmTitle')?.focus();
+        return;
+      }
+      if (act === 'del') {
+        const ok = await showBookmarkConfirm({
+          title: '북마크 삭제',
+          message: `"${item.title}" 북마크를 삭제할까요?`,
+          confirmLabel: '삭제',
+        });
+        if (!ok) return;
+        try {
+          const res = await api('/api/bookmarks/' + encodeURIComponent(item.id), { method: 'DELETE' });
+          bookmarksCache = Array.isArray(res.bookmarks) ? res.bookmarks : bookmarksCache.filter((b) => b.id !== item.id);
+          if (bmEditingId === item.id) bmEditingId = null;
+          renderBookmarkModal('북마크가 삭제되었어요.');
+        } catch (err) {
+          const paper = backdrop.querySelector('.bm-paper');
+          if (paper) paper.insertAdjacentHTML('afterbegin', `<div class="msg err">${esc(friendlyErr(err, '삭제에 실패했어요.'))}</div>`);
+        }
+      }
+    };
+  });
+}
+async function openBookmarkModal() {
+  closeCalendarModal();
+  closeTorahModal();
+  closeFinanceModal();
+  bmViewing = null;
+  let backdrop = document.getElementById('bookmarkModal');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'bookmarkModal';
+    backdrop.className = 'cal-modal-backdrop';
+    backdrop.onclick = (ev) => { if (ev.target === backdrop) closeBookmarkModal(); };
+    document.body.appendChild(backdrop);
+  }
+  document.body.classList.add('modal-open');
+  renderBookmarkModal();
+  try {
+    const data = await api('/api/bookmarks');
+    if (!document.getElementById('bookmarkModal')) return;
+    bookmarksCache = Array.isArray(data.bookmarks) ? data.bookmarks : [];
+    bookmarksLoaded = true;
+    renderBookmarkModal();
+  } catch (err) {
+    if (!document.getElementById('bookmarkModal')) return;
+    const paper = backdrop.querySelector('.bm-paper');
+    if (paper) paper.innerHTML = `<div class="msg err">${esc(friendlyErr(err, '북마크를 불러오지 못했어요.'))}</div>`;
+  }
+}
+
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
   if (document.getElementById('calModal')) closeCalendarModal();
   if (document.getElementById('torahModal')) closeTorahModal();
   if (document.getElementById('financeModal')) closeFinanceModal();
+  if (document.getElementById('bookmarkModal')) closeBookmarkModal();
 });
 
 async function route() {
@@ -1963,16 +2233,18 @@ async function route() {
   // 첫 화면: 왼쪽에 최근 일기, 오른쪽에 목록이 있는 펼침 화면
   location.replace('#/list');
 }
-$search.addEventListener('input', () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
-document.getElementById('write').onclick = () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); startCompose(); };
+$search.addEventListener('input', () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); closeBookmarkModal(); if (location.hash !== '#/list') location.hash = '#/list'; else renderList(); });
+document.getElementById('write').onclick = () => { closeCalendarModal(); closeTorahModal(); closeFinanceModal(); closeBookmarkModal(); startCompose(); };
 document.getElementById('calendarBtn').onclick = () => openCalendar();
 document.getElementById('torahBtn').onclick = () => openTorahModal();
 document.getElementById('financeBtn').onclick = () => openFinanceModal();
+document.getElementById('bookmarkBtn').onclick = () => openBookmarkModal();
 document.querySelector('.brand').addEventListener('click', async (e) => { // 제목을 누르면 ↻ 새로 불러오기 때와 같은 목록 펼침 화면 (로컬 DB 기준)
   e.preventDefault();
   closeCalendarModal();
   closeTorahModal();
   closeFinanceModal();
+  closeBookmarkModal();
   composing = false; editId = null; spreadId = null; composeDraft = null; entries = [];
   if (location.hash !== '#/list') location.hash = '#/list'; // route()가 목록을 불러와 그린다
   else await loadList();

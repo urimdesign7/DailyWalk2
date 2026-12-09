@@ -61,6 +61,15 @@ interface DiaryEntryRecord {
   blocks: DiaryBlock[];
 }
 
+interface BookmarkItem {
+  id: string;
+  title: string;
+  url: string;
+  created: number;
+}
+
+const BOOKMARKS_DOC_ID = 'sys-bookmarks-list';
+
 declare global {
   interface Window {
     __staticApi?: (input: RequestInfo | URL, opts?: RequestInit) => Promise<Response>;
@@ -221,6 +230,47 @@ function sanitizeId(rawId: unknown): string {
   return crypto.randomUUID();
 }
 
+function sanitizeBookmarkUrl(raw: unknown): string | null {
+  let s = String(raw || '').trim();
+  if (!s || s.length > 1000) return null;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
+    s = `https://${s}`;
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    const normalized = parsed.toString();
+    return normalized.length <= 1000 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeBookmarks(list: unknown): BookmarkItem[] {
+  if (!Array.isArray(list)) return [];
+  const result: BookmarkItem[] = [];
+  for (const item of list.slice(0, 100)) {
+    const b = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const url = sanitizeBookmarkUrl(b.url);
+    if (!url) continue;
+    let fallbackTitle = url;
+    try {
+      fallbackTitle = new URL(url).hostname;
+    } catch {
+      // keep url
+    }
+    const title = String(b.title || '').trim().slice(0, 100) || fallbackTitle.slice(0, 100);
+    result.push({
+      id: sanitizeId(b.id),
+      title,
+      url,
+      created: Math.max(0, Math.floor(Number(b.created) || Date.now())),
+    });
+  }
+  return result;
+}
+
 async function ensureUserMeta(uid: string): Promise<{ migratedFromEnc: boolean }> {
   const userPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
@@ -252,9 +302,9 @@ async function ensureUserMeta(uid: string): Promise<{ migratedFromEnc: boolean }
 async function checkHasAnyEntries(uid: string): Promise<boolean> {
   const path = `users/${uid}/entries`;
   try {
-    const q = query(collection(db, 'users', uid, 'entries'), where('uid', '==', uid), limit(1));
+    const q = query(collection(db, 'users', uid, 'entries'), where('uid', '==', uid), limit(2));
     const snap = await getDocs(q);
-    return !snap.empty;
+    return snap.docs.some((d) => d.id !== BOOKMARKS_DOC_ID);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -328,6 +378,79 @@ async function getAuthStatus() {
 }
 
 let cachedEntries: DiaryEntryRecord[] | null = null;
+let cachedBookmarks: BookmarkItem[] | null = null;
+let bookmarksDocExists = false;
+
+async function loadBookmarks(uid: string): Promise<BookmarkItem[]> {
+  if (cachedBookmarks) return cachedBookmarks;
+  const path = `users/${uid}/entries`;
+  try {
+    const q = query(collection(db, 'users', uid, 'entries'), where('uid', '==', uid));
+    const snap = await getDocs(q);
+    const bmDoc = snap.docs.find((d) => d.id === BOOKMARKS_DOC_ID);
+    if (!bmDoc) {
+      bookmarksDocExists = false;
+      cachedBookmarks = [];
+      return cachedBookmarks;
+    }
+    bookmarksDocExists = true;
+    const data = bmDoc.data();
+    cachedBookmarks = sanitizeBookmarks(data?.blocks);
+    return cachedBookmarks;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function saveBookmarks(uid: string, list: BookmarkItem[]): Promise<BookmarkItem[]> {
+  const clean = sanitizeBookmarks(list);
+  const path = `users/${uid}/entries/${BOOKMARKS_DOC_ID}`;
+  const ref = doc(db, 'users', uid, 'entries', BOOKMARKS_DOC_ID);
+  if (ensuredMetaUid !== uid) {
+    await ensureUserMeta(uid);
+  }
+  if (cachedBookmarks === null) {
+    await loadBookmarks(uid);
+  }
+  if (bookmarksDocExists) {
+    try {
+      await updateDoc(ref, {
+        blocks: clean,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  } else {
+    try {
+      await setDoc(ref, {
+        uid,
+        title: BOOKMARKS_DOC_ID,
+        date: '',
+        label: BOOKMARKS_DOC_ID,
+        note: '',
+        year: 0,
+        created: 0,
+        blocks: clean,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      bookmarksDocExists = true;
+    } catch (createErr) {
+      try {
+        await updateDoc(ref, {
+          blocks: clean,
+          updatedAt: serverTimestamp(),
+        });
+        bookmarksDocExists = true;
+      } catch {
+        handleFirestoreError(createErr, OperationType.CREATE, path);
+      }
+    }
+  }
+  cachedBookmarks = clean;
+  return clean;
+}
 
 async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Promise<Response> {
   const u = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -361,6 +484,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
       const credential = GoogleAuthProvider.credentialFromResult(result);
       cachedAccessToken = credential?.accessToken || null;
       cachedEntries = null;
+      cachedBookmarks = null;
+      bookmarksDocExists = false;
       const st = await getAuthStatus();
       return json({ ok: true, needsEncImport: st.needsEncImport, calendarConnected: Boolean(cachedAccessToken) });
     } catch (err) {
@@ -446,6 +571,8 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (p === '/api/auth/logout') {
     cachedEntries = null;
+    cachedBookmarks = null;
+    bookmarksDocExists = false;
     cachedAccessToken = null;
     ensuredMetaUid = null;
     await signOut(auth);
@@ -786,25 +913,102 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
     return json({ ok: true });
   }
 
+  if (p === '/api/bookmarks' && method === 'GET') {
+    const bookmarks = await loadBookmarks(user.uid);
+    return json({ bookmarks });
+  }
+
+  if (p === '/api/bookmarks' && method === 'POST') {
+    const body = JSON.parse(String(opts.body || '{}')) as { title?: string; url?: string };
+    const cleanUrl = sanitizeBookmarkUrl(body.url);
+    if (!cleanUrl) {
+      return json({ error: '올바른 링크 주소(http:// 또는 https://)를 입력해 주세요.' }, 400);
+    }
+    const current = await loadBookmarks(user.uid);
+    if (current.length >= 100) {
+      return json({ error: '북마크는 최대 100개까지 저장할 수 있어요.' }, 400);
+    }
+    let fallbackTitle = cleanUrl;
+    try {
+      fallbackTitle = new URL(cleanUrl).hostname;
+    } catch {
+      // keep cleanUrl
+    }
+    const bookmark: BookmarkItem = {
+      id: crypto.randomUUID(),
+      title: String(body.title || '').trim().slice(0, 100) || fallbackTitle.slice(0, 100),
+      url: cleanUrl,
+      created: Date.now(),
+    };
+    const next = await saveBookmarks(user.uid, [bookmark, ...current]);
+    return json({ ok: true, bookmark, bookmarks: next }, 201);
+  }
+
+  const bmMatch = p.match(/^\/api\/bookmarks\/([0-9a-zA-Z_-]{1,128})$/);
+  if (bmMatch && method === 'PUT') {
+    const bmId = bmMatch[1];
+    const body = JSON.parse(String(opts.body || '{}')) as { title?: string; url?: string };
+    const cleanUrl = sanitizeBookmarkUrl(body.url);
+    if (!cleanUrl) {
+      return json({ error: '올바른 링크 주소(http:// 또는 https://)를 입력해 주세요.' }, 400);
+    }
+    const current = await loadBookmarks(user.uid);
+    const idx = current.findIndex((b) => b.id === bmId);
+    if (idx === -1) return json({ error: '북마크를 찾을 수 없어요.' }, 404);
+    let fallbackTitle = cleanUrl;
+    try {
+      fallbackTitle = new URL(cleanUrl).hostname;
+    } catch {
+      // keep cleanUrl
+    }
+    const updated: BookmarkItem = {
+      ...current[idx],
+      title: String(body.title || '').trim().slice(0, 100) || fallbackTitle.slice(0, 100),
+      url: cleanUrl,
+    };
+    const nextList = [...current];
+    nextList[idx] = updated;
+    const saved = await saveBookmarks(user.uid, nextList);
+    return json({ ok: true, bookmark: updated, bookmarks: saved });
+  }
+
+  if (bmMatch && method === 'DELETE') {
+    const bmId = bmMatch[1];
+    const current = await loadBookmarks(user.uid);
+    const nextList = current.filter((b) => b.id !== bmId);
+    const saved = await saveBookmarks(user.uid, nextList);
+    return json({ ok: true, bookmarks: saved });
+  }
+
   if (p === '/api/entries' && method === 'GET') {
     const path = `users/${user.uid}/entries`;
     try {
       const q = query(collection(db, 'users', user.uid, 'entries'), where('uid', '==', user.uid));
       const snap = await getDocs(q);
-      const list: DiaryEntryRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          uid: String(data.uid || user.uid),
-          title: String(data.title || ''),
-          date: String(data.date || ''),
-          label: String(data.label || ''),
-          note: String(data.note || ''),
-          year: Number(data.year || 0),
-          created: Number(data.created || 0),
-          blocks: Array.isArray(data.blocks) ? (data.blocks as DiaryBlock[]) : [],
-        };
-      });
+      const bmDoc = snap.docs.find((d) => d.id === BOOKMARKS_DOC_ID);
+      if (bmDoc) {
+        bookmarksDocExists = true;
+        cachedBookmarks = sanitizeBookmarks(bmDoc.data()?.blocks);
+      } else {
+        bookmarksDocExists = false;
+        cachedBookmarks = [];
+      }
+      const list: DiaryEntryRecord[] = snap.docs
+        .filter((d) => d.id !== BOOKMARKS_DOC_ID)
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            uid: String(data.uid || user.uid),
+            title: String(data.title || ''),
+            date: String(data.date || ''),
+            label: String(data.label || ''),
+            note: String(data.note || ''),
+            year: Number(data.year || 0),
+            created: Number(data.created || 0),
+            blocks: Array.isArray(data.blocks) ? (data.blocks as DiaryBlock[]) : [],
+          };
+        });
       list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || 0) - (a.created || 0));
       cachedEntries = list;
       return json(list.map(({ blocks: _b, ...meta }) => meta));
@@ -862,6 +1066,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   const mm = p.match(/^\/api\/entries\/([0-9a-zA-Z_-]{1,128})\/meta$/);
   if (mm && method === 'PUT') {
     const entryId = mm[1];
+    if (entryId === BOOKMARKS_DOC_ID) return json({ error: '잘못된 일기 요청이에요.' }, 400);
     const body = JSON.parse(String(opts.body || '{}')) as { title?: string; date?: string; label?: string; note?: string };
     const entryPath = `users/${user.uid}/entries/${entryId}`;
     const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -894,6 +1099,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
   const m = p.match(/^\/api\/entries\/([0-9a-zA-Z_-]{1,128})$/);
   if (m && method === 'GET') {
     const entryId = m[1];
+    if (entryId === BOOKMARKS_DOC_ID) return json({ error: '잘못된 일기 요청이에요.' }, 400);
     const cached = cachedEntries?.find((x) => x.id === entryId);
     if (cached) {
       return json({ blocks: cached.blocks || [], edited: false });
@@ -911,6 +1117,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (m && method === 'PUT') {
     const entryId = m[1];
+    if (entryId === BOOKMARKS_DOC_ID) return json({ error: '잘못된 일기 요청이에요.' }, 400);
     const body = JSON.parse(String(opts.body || '{}')) as { blocks?: unknown };
     const blocks = sanitizeBlocks(body.blocks);
     const entryPath = `users/${user.uid}/entries/${entryId}`;
@@ -931,6 +1138,7 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
 
   if (m && method === 'DELETE') {
     const entryId = m[1];
+    if (entryId === BOOKMARKS_DOC_ID) return json({ error: '잘못된 일기 요청이에요.' }, 400);
     const entryPath = `users/${user.uid}/entries/${entryId}`;
     try {
       await deleteDoc(doc(db, 'users', user.uid, 'entries', entryId));
@@ -952,12 +1160,16 @@ export function initFirebaseDiaryApi() {
     if (!user) {
       cachedAccessToken = null;
       cachedEntries = null;
+      cachedBookmarks = null;
+      bookmarksDocExists = false;
       ensuredMetaUid = null;
       return;
     }
     if (ensuredMetaUid && ensuredMetaUid !== user.uid) {
       ensuredMetaUid = null;
       cachedEntries = null;
+      cachedBookmarks = null;
+      bookmarksDocExists = false;
     }
     if (calendarAuth !== auth && calendarAuth.currentUser) {
       const diaryEmail = getUserEmail(user);
