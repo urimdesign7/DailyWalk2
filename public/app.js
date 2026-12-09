@@ -1958,10 +1958,68 @@ let bookmarksLoaded = false;
 let bmEditingId = null;
 let bmFormOpen = false;
 let bmViewing = null;
+let bmReorderTimer = null;
+let bmPendingPrevOrder = null;
+let bmOrderStatus = '';
+let bmOrderStatusTimer = null;
 
+function setBookmarkOrderStatus(text, autoClear) {
+  bmOrderStatus = text || '';
+  clearTimeout(bmOrderStatusTimer);
+  const el = document.getElementById('bmOrderStatus');
+  if (el) el.textContent = bmOrderStatus;
+  if (autoClear && bmOrderStatus) {
+    bmOrderStatusTimer = setTimeout(() => {
+      if (bmOrderStatus === text) {
+        bmOrderStatus = '';
+        const cur = document.getElementById('bmOrderStatus');
+        if (cur) cur.textContent = '';
+      }
+    }, 2200);
+  }
+}
+async function flushBookmarkOrderSave() {
+  if (!bmReorderTimer && !bmPendingPrevOrder) return;
+  clearTimeout(bmReorderTimer);
+  bmReorderTimer = null;
+  const prevOrder = bmPendingPrevOrder;
+  bmPendingPrevOrder = null;
+  const ids = bookmarksCache.map((b) => b.id);
+  setBookmarkOrderStatus('순서 저장 중…');
+  try {
+    const res = await api('/api/bookmarks/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    if (!bmReorderTimer && Array.isArray(res.bookmarks)) {
+      bookmarksCache = res.bookmarks;
+    }
+    setBookmarkOrderStatus('순서 저장됨 ✓', true);
+  } catch (err) {
+    if (prevOrder && !bmReorderTimer) {
+      bookmarksCache = prevOrder;
+      renderBookmarkModal();
+    }
+    setBookmarkOrderStatus('');
+    const paper = document.querySelector('#bookmarkModal .bm-paper');
+    if (paper) paper.insertAdjacentHTML('afterbegin', `<div class="msg err">${esc(friendlyErr(err, '순서를 저장하지 못했어요.'))}</div>`);
+  }
+}
+function applyBookmarkOrder(nextList) {
+  if (!bmPendingPrevOrder) bmPendingPrevOrder = bookmarksCache.slice();
+  bookmarksCache = nextList;
+  setBookmarkOrderStatus('순서 저장 중…');
+  renderBookmarkModal();
+  clearTimeout(bmReorderTimer);
+  bmReorderTimer = setTimeout(() => { void flushBookmarkOrderSave(); }, 280);
+}
 function closeBookmarkModal() {
+  if (bmReorderTimer || bmPendingPrevOrder) void flushBookmarkOrderSave();
   bmEditingId = null;
   bmViewing = null;
+  bmOrderStatus = '';
+  clearTimeout(bmOrderStatusTimer);
   const modal = document.getElementById('bookmarkModal');
   if (modal) modal.remove();
   syncModalOpenBody();
@@ -2041,15 +2099,17 @@ function renderBookmarkModal(toastMsg) {
   const editingItem = bmEditingId ? bookmarksCache.find((b) => b.id === bmEditingId) : null;
   if (bmEditingId && !editingItem) bmEditingId = null;
   const showForm = bmFormOpen || Boolean(editingItem) || (bookmarksLoaded && bookmarksCache.length === 0);
+  const canReorder = bookmarksCache.length > 1;
 
   const listHtml = !bookmarksLoaded
     ? '<div class="msg">북마크를 불러오는 중…</div>'
     : bookmarksCache.length === 0
       ? '<div class="bm-empty">저장된 북마크가 아직 없어요.<br>자주 방문하는 링크를 위에서 추가해 두면 언제든 바로 열 수 있어요.</div>'
-      : `<div class="bm-list">${bookmarksCache.map((b) => {
+      : `<div class="bm-list" id="bmList">${bookmarksCache.map((b, idx) => {
           const initial = (b.title || formatBookmarkDisplayUrl(b.url) || '?').trim().slice(0, 1).toUpperCase();
-          return `<div class="bm-item${bmEditingId === b.id ? ' editing' : ''}" data-bm-id="${esc(b.id)}">
-            <a class="bm-link" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">
+          return `<div class="bm-item${bmEditingId === b.id ? ' editing' : ''}" data-bm-id="${esc(b.id)}"${canReorder ? ' draggable="true"' : ''}>
+            ${canReorder ? '<span class="bm-drag" title="드래그하여 순서 변경" aria-hidden="true">⋮⋮</span>' : ''}
+            <a class="bm-link" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}" draggable="false">
               <span class="bm-badge" aria-hidden="true">${esc(initial)}</span>
               <span class="bm-info">
                 <span class="bm-title">${esc(b.title)} <span class="bm-ext-ico" aria-hidden="true">↗</span></span>
@@ -2057,6 +2117,10 @@ function renderBookmarkModal(toastMsg) {
               </span>
             </a>
             <div class="bm-acts">
+              ${canReorder ? `<span class="bm-move-group">
+                <button type="button" class="btn bm-move-btn" data-bm-act="up" data-id="${esc(b.id)}" title="위로 이동" aria-label="${esc(b.title)} 위로 이동"${idx === 0 ? ' disabled' : ''}>▲</button>
+                <button type="button" class="btn bm-move-btn" data-bm-act="down" data-id="${esc(b.id)}" title="아래로 이동" aria-label="${esc(b.title)} 아래로 이동"${idx === bookmarksCache.length - 1 ? ' disabled' : ''}>▼</button>
+              </span>` : ''}
               <button type="button" class="btn bm-act-btn" data-bm-act="popup" data-id="${esc(b.id)}" title="앱 안 팝업으로 열기">팝업</button>
               <button type="button" class="btn bm-act-btn" data-bm-act="edit" data-id="${esc(b.id)}">수정</button>
               <button type="button" class="btn danger bm-act-btn" data-bm-act="del" data-id="${esc(b.id)}">삭제</button>
@@ -2066,7 +2130,10 @@ function renderBookmarkModal(toastMsg) {
 
   backdrop.innerHTML = `<div class="cal-modal bm-modal" role="dialog" aria-modal="true" aria-label="북마크">
     <div class="cal-modal-head">
-      <div><b>🔖 북마크</b>${bookmarksCache.length ? `<span class="bm-count">${bookmarksCache.length}</span>` : ''}</div>
+      <div class="bm-head-left">
+        <b>🔖 북마크</b>${bookmarksCache.length ? `<span class="bm-count">${bookmarksCache.length}</span>` : ''}
+        <span class="bm-order-status" id="bmOrderStatus">${esc(bmOrderStatus)}</span>
+      </div>
       <div class="torah-head-acts">
         <button class="btn primary bm-add-toggle" id="bmAddToggle" type="button">${showForm && !editingItem ? '입력 닫기' : '+ 링크 추가'}</button>
         <button class="btn cal-close" id="bmClose" type="button" aria-label="닫기">✕ 닫기</button>
@@ -2087,6 +2154,7 @@ function renderBookmarkModal(toastMsg) {
         </div>
       </form>` : ''}
       ${listHtml}
+      ${canReorder ? '<div class="bm-order-hint">▲▼ 버튼이나 항목을 드래그해서 북마크 순서를 바꿀 수 있어요.</div>' : ''}
     </div>
   </div>`;
 
@@ -2129,6 +2197,7 @@ function renderBookmarkModal(toastMsg) {
       saveBtn.disabled = true;
       saveBtn.textContent = '저장 중…';
       try {
+        await flushBookmarkOrderSave();
         const endpoint = editingItem ? '/api/bookmarks/' + encodeURIComponent(editingItem.id) : '/api/bookmarks';
         const method = editingItem ? 'PUT' : 'POST';
         const res = await api(endpoint, {
@@ -2154,9 +2223,20 @@ function renderBookmarkModal(toastMsg) {
     btn.onclick = async () => {
       const id = btn.dataset.id;
       const act = btn.dataset.bmAct;
-      const item = bookmarksCache.find((b) => b.id === id);
-      if (!item) return;
+      const idx = bookmarksCache.findIndex((b) => b.id === id);
+      if (idx === -1) return;
+      const item = bookmarksCache[idx];
+      if (act === 'up' || act === 'down') {
+        const targetIdx = act === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= bookmarksCache.length) return;
+        const nextList = bookmarksCache.slice();
+        const [moved] = nextList.splice(idx, 1);
+        nextList.splice(targetIdx, 0, moved);
+        applyBookmarkOrder(nextList);
+        return;
+      }
       if (act === 'popup') {
+        if (bmReorderTimer || bmPendingPrevOrder) void flushBookmarkOrderSave();
         bmViewing = item;
         renderBookmarkModal();
         return;
@@ -2176,6 +2256,7 @@ function renderBookmarkModal(toastMsg) {
         });
         if (!ok) return;
         try {
+          await flushBookmarkOrderSave();
           const res = await api('/api/bookmarks/' + encodeURIComponent(item.id), { method: 'DELETE' });
           bookmarksCache = Array.isArray(res.bookmarks) ? res.bookmarks : bookmarksCache.filter((b) => b.id !== item.id);
           if (bmEditingId === item.id) bmEditingId = null;
@@ -2187,6 +2268,70 @@ function renderBookmarkModal(toastMsg) {
       }
     };
   });
+
+  if (canReorder) {
+    let dragId = null;
+    const listEl = document.getElementById('bmList');
+    const clearDragIndicators = () => {
+      listEl?.querySelectorAll('.bm-item').forEach((el) => {
+        el.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom');
+      });
+    };
+    listEl?.querySelectorAll('.bm-item').forEach((row) => {
+      row.addEventListener('dragstart', (ev) => {
+        if (ev.target && ev.target.closest('button')) {
+          ev.preventDefault();
+          return;
+        }
+        dragId = row.dataset.bmId || null;
+        if (!dragId) return;
+        row.classList.add('dragging');
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', dragId);
+        }
+      });
+      row.addEventListener('dragover', (ev) => {
+        if (!dragId || row.dataset.bmId === dragId) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+        const rect = row.getBoundingClientRect();
+        const isTop = ev.clientY < rect.top + rect.height / 2;
+        listEl.querySelectorAll('.bm-item').forEach((el) => {
+          if (el !== row) el.classList.remove('drag-over-top', 'drag-over-bottom');
+        });
+        row.classList.toggle('drag-over-top', isTop);
+        row.classList.toggle('drag-over-bottom', !isTop);
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over-top', 'drag-over-bottom');
+      });
+      row.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        const targetId = row.dataset.bmId;
+        const rect = row.getBoundingClientRect();
+        const insertBefore = ev.clientY < rect.top + rect.height / 2;
+        const fromId = dragId || ev.dataTransfer?.getData('text/plain');
+        dragId = null;
+        clearDragIndicators();
+        if (!fromId || !targetId || fromId === targetId) return;
+        const fromIdx = bookmarksCache.findIndex((b) => b.id === fromId);
+        if (fromIdx === -1) return;
+        const nextList = bookmarksCache.slice();
+        const [moved] = nextList.splice(fromIdx, 1);
+        let toIdx = nextList.findIndex((b) => b.id === targetId);
+        if (toIdx === -1) return;
+        if (!insertBefore) toIdx += 1;
+        nextList.splice(toIdx, 0, moved);
+        if (nextList.every((b, i) => b.id === bookmarksCache[i]?.id)) return;
+        applyBookmarkOrder(nextList);
+      });
+      row.addEventListener('dragend', () => {
+        dragId = null;
+        clearDragIndicators();
+      });
+    });
+  }
 }
 async function openBookmarkModal() {
   closeCalendarModal();

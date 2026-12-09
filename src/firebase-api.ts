@@ -944,6 +944,30 @@ async function handleApi(input: RequestInfo | URL, opts: RequestInit = {}): Prom
     return json({ ok: true, bookmark, bookmarks: next }, 201);
   }
 
+  if (p === '/api/bookmarks/reorder' && method === 'PUT') {
+    const body = JSON.parse(String(opts.body || '{}')) as { ids?: unknown };
+    if (!Array.isArray(body.ids)) {
+      return json({ error: '순서 정보가 올바르지 않아요.' }, 400);
+    }
+    const current = await loadBookmarks(user.uid);
+    const byId = new Map(current.map((b) => [b.id, b]));
+    const seen = new Set<string>();
+    const nextList: BookmarkItem[] = [];
+    for (const rawId of body.ids) {
+      const id = String(rawId || '');
+      const item = byId.get(id);
+      if (item && !seen.has(id)) {
+        seen.add(id);
+        nextList.push(item);
+      }
+    }
+    for (const item of current) {
+      if (!seen.has(item.id)) nextList.push(item);
+    }
+    const saved = await saveBookmarks(user.uid, nextList);
+    return json({ ok: true, bookmarks: saved });
+  }
+
   const bmMatch = p.match(/^\/api\/bookmarks\/([0-9a-zA-Z_-]{1,128})$/);
   if (bmMatch && method === 'PUT') {
     const bmId = bmMatch[1];
