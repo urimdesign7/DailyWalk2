@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="coverGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a8423a"/>
+      <stop offset="100%" stop-color="#691f1b"/>
+    </linearGradient>
+    <linearGradient id="flameGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#fff4c4"/>
+      <stop offset="55%" stop-color="#f2c964"/>
+      <stop offset="100%" stop-color="#d98926"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#coverGrad)"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#e8c878" stroke-width="10" stroke-opacity="0.72"/>
+  <path d="M352 44h42v92l-21-16-21 16z" fill="#e8c878" fill-opacity="0.9"/>
+  <ellipse cx="256" cy="214" rx="58" ry="68" fill="#f6d884" fill-opacity="0.16"/>
+  <path d="M256 116c24 34 40 60 40 84 0 23-18 40-40 40s-40-17-40-40c0-24 16-50 40-84z" fill="url(#flameGrad)"/>
+  <path d="M256 156c10 15 16 26 16 37 0 10-7 17-16 17s-16-7-16-17c0-11 6-22 16-37z" fill="#fff9e2"/>
+  <rect x="249" y="236" width="14" height="22" rx="5" fill="#4e231d"/>
+  <rect x="210" y="254" width="92" height="138" rx="18" fill="#fdf6e7"/>
+  <rect x="210" y="254" width="92" height="22" rx="10" fill="#f3e3c3"/>
+  <rect x="184" y="384" width="144" height="20" rx="10" fill="#e8c878"/>
+</svg>

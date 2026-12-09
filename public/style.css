@@ -286,3 +286,16 @@ html.custom-scroll::-webkit-scrollbar,html.custom-scroll body::-webkit-scrollbar
 .cscroll-track:hover .cscroll-thumb,.cscroll-track.active .cscroll-thumb{background:#111}
 @media (max-width:640px){.cscroll-track{width:8px}}
 body.modal-open .cscroll-track,body.locked .cscroll-track{display:none !important}
+
+/* PWA 앱 설치 및 오프라인 안내 */
+#pwa-install-slot{display:contents}
+.pwa-install-btn{height:36px;display:inline-flex;align-items:center;gap:5px;padding:0 10px;border-radius:8px;font-size:12.5px;font-weight:600;color:var(--accent);border-color:var(--accent);background:#fff;white-space:nowrap}
+.pwa-install-btn:hover{background:var(--accent);color:#fff}
+.pwa-cover-install{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:20}
+.pwa-cover-install .pwa-install-btn{background:rgba(255,248,230,.95);border-color:#e8c878;color:#4a1612;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.pwa-cover-install .pwa-install-btn:hover{background:#e8c878;color:#4a1612}
+.pwa-ios-box p{line-height:1.7}
+.pwa-offline-banner{position:fixed;bottom:16px;left:16px;z-index:60;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:#8a5a18;color:#fff8e6;font-size:12.5px;font-weight:500;box-shadow:0 8px 24px rgba(20,10,5,.28)}
+.pwa-offline-dot{width:8px;height:8px;border-radius:50%;background:#fde68a;flex:none}
+@media (max-width:640px){.pwa-install-lbl{display:none}.pwa-install-btn{width:36px;padding:0;justify-content:center}.pwa-cover-install .pwa-install-lbl{display:inline}.pwa-cover-install .pwa-install-btn{width:auto;padding:0 14px}}
+
