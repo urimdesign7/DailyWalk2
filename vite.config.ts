@@ -21,7 +21,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: './',
+          id: './?app=dailywalk',
           name: '신부의 일기',
           short_name: '신부의 일기',
           description: '성경적 절기와 함께 기록하는 클라우드 일기장 앱',
