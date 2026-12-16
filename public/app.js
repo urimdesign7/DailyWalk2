@@ -1914,7 +1914,7 @@ function openTorahModal() {
       </div>
     </div>
     <div class="torah-paper">
-      <iframe class="torah-frame" src="${TORAH_URL}" title="이번주 토라"></iframe>
+      <iframe class="torah-frame" src="${TORAH_URL}" title="이번주 토라" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-presentation"></iframe>
     </div>
   </div>`;
   document.getElementById('torahClose').onclick = closeTorahModal;
@@ -1946,7 +1946,7 @@ function openFinanceModal() {
       </div>
     </div>
     <div class="torah-paper">
-      <iframe class="torah-frame" src="${FINANCE_URL}" title="재정관리"></iframe>
+      <iframe class="torah-frame" src="${FINANCE_URL}" title="재정관리" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-presentation"></iframe>
     </div>
   </div>`;
   document.getElementById('financeClose').onclick = closeFinanceModal;
@@ -2087,7 +2087,7 @@ function renderBookmarkModal(toastMsg) {
         </div>
       </div>
       <div class="torah-paper">
-        <iframe class="torah-frame" src="${esc(bmViewing.url)}" title="${esc(bmViewing.title)}"></iframe>
+        <iframe class="torah-frame" src="${esc(bmViewing.url)}" title="${esc(bmViewing.title)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-presentation"></iframe>
       </div>
       <div class="bm-viewer-foot">보안 정책으로 화면이 보이지 않는 사이트는 오른쪽 위 <b>새 탭으로 열기 ↗</b>를 눌러 주세요.</div>
     </div>`;
